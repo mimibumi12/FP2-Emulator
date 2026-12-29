@@ -5,11 +5,22 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
  const open=$('#firmware'),close=$('#closeFirmware'),pick=$('#importFirmware'),run=$('#switchFirmware')
  let active='',selected='',busy='',writable=false
  function update(id){
-  if(!id||id===active)return
+  if(id===undefined||id===active)return
   active=id
+  const setup=id===null
+  open.disabled=false
+  open.querySelector('span').textContent=setup?'选择固件':'固件'
+  open.setAttribute('aria-label',setup?'选择固件':'固件管理')
+  if(setup){
+   $('#version').textContent=''
+   open.title='选择原厂完整固件 FP2_V101.BIN'
+   open.removeAttribute('aria-controls')
+   return
+  }
+  open.setAttribute('aria-controls',panel.id)
   const tag=id==='builtin'?'1.01':id.slice(0,8)
   $('#version').textContent='FW '+tag
-  open.title='固件管理 · '+(id==='builtin'?'内置原厂 1.01':'本机副本 '+tag)
+  open.title='固件管理 · '+(id==='builtin'?'本机原厂 1.01':'本机副本 '+tag)
  }
  function message(text,error=false){
   notice.textContent=text
@@ -20,7 +31,7 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
   close.disabled=!!busy
   pick.disabled=!!busy||!desktop||!writable
   run.disabled=!!busy||!selected||selected===active
-  run.textContent=busy==='switch'?'正在重启…':selected==='builtin'&&active!=='builtin'?'切回内置并重启':'切换并重启'
+  run.textContent=busy==='switch'?'正在重启…':selected==='builtin'&&active!=='builtin'?'切回默认并重启':'切换并重启'
   list.inert=!!busy
  }
  function row(item){
@@ -30,7 +41,7 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
   radio.checked=item.id===selected
   name.textContent=item.name
   name.title=item.name
-  detail.textContent=item.id==='builtin'?'内置原厂':
+  detail.textContent=item.id==='builtin'?'本机原厂':
     (item.custom?'自定义 · '+item.changed.join(' / '):'原厂副本')+' · '+item.id.slice(0,8)
   body.append(name,detail)
   label.append(radio,body)
@@ -44,7 +55,7 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
  function hint(){
   if(!desktop)return message('请在 Mac 版 FP2 Studio 中导入固件。')
   if(!writable)return message('当前窗口无法写入固件库。')
-  message('各副本独立保存设置，共用虚拟 SD 卡和内置存储。重新打开应用时使用内置固件。')
+  message('各副本独立保存设置，共用虚拟 SD 卡和内置存储。重新打开应用时使用本机默认固件。')
  }
  async function load(id){
   controls('load')
@@ -69,6 +80,14 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
  open.onclick=()=>{
   const reason=blocked()
   if(reason)return toast(reason)
+  if(active===null){
+   if(!desktop)return toast('请在 Mac 版 FP2 Studio 中选择固件。')
+   busy='setup'
+   open.disabled=true
+   try{desktop.postMessage('setup')}
+   catch{busy='';open.disabled=false;toast('无法打开文件选择器。')}
+   return
+  }
   if(panel.open)return
   list.replaceChildren()
   panel.showModal()
@@ -93,8 +112,15 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
   catch{controls();message('无法打开文件选择器。',true)}
  }
  window.addEventListener('firmware-import',e=>{
-  if(busy!=='import')return
   const result=e.detail
+  if(busy==='setup'){
+   busy=''
+   open.disabled=!!result.ready&&active===null
+   if(result.error)toast(result.error,5500)
+   else if(result.ready)toast('固件已载入，正在启动相机',1600)
+   return
+  }
+  if(busy!=='import')return
   if(result.item)return load(result.item.id)
   controls()
   if(result.cancelled)hint()

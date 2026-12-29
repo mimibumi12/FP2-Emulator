@@ -20,7 +20,7 @@ async function test(browser){
   const req=route.request(),path=new URL(req.url()).pathname
   if(req.method()==='POST')requests.push([path,req.postData()])
   if(path==='/api/display'){
-   const info={state:'running',firmware:active,frame:1}
+   const info={state:'running',firmware:active,frame:1,sdExchange:active==='builtin',source:'chart',storage:'sd'}
    if(!req.url().includes('after=1'))return route.fulfill({
     headers:{'X-FP2-State':JSON.stringify(info)},body:Buffer.alloc(1024*682*4)
    })
@@ -47,6 +47,7 @@ async function test(browser){
  await click('firmware')
  await page.waitForSelector('#firmwareList input:checked')
  assert(await switcher.isDisabled())
+ assert.match(await dialog.innerText(),/01_main\.bin.*resources\/3004/)
  await click('importFirmware')
  assert.equal(await page.evaluate(()=>window.picks.join('')),'firmware')
  await page.keyboard.press('Escape')
@@ -89,11 +90,13 @@ async function test(browser){
  }
  await toggle(custom.id)
  assert.equal(await page.textContent('#version'),'FW f3a04a31')
+ await page.waitForFunction(()=>document.querySelector('#sdHint')?.textContent.includes('需重启'))
  await click('firmware')
  await page.locator('#firmwareList label').first().click()
- assert.equal(await switcher.textContent(),'切回内置并重启')
+ assert.equal(await switcher.textContent(),'切回默认并重启')
  await toggle('builtin')
  assert.equal(await page.textContent('#version'),'FW 1.01')
+ await page.waitForFunction(()=>document.querySelector('#sdHint')?.textContent.includes('自动更新'))
  recording=true
  await page.reload()
  await page.waitForSelector('#recording')

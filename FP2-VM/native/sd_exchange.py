@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import time
 
 from media import make_card
+from media_journal import MediaJournal
 
 
 class SDExchange:
@@ -10,11 +11,20 @@ class SDExchange:
         self.temp=temp
         self.root=root
         self.incoming=temp/'incoming'
+        self.sd=MediaJournal(temp,root,'sd')
+        self.internal=MediaJournal(temp,root.with_name('Internal'),'internal')
         self.pool=ThreadPoolExecutor(max_workers=1)
         self.job=None
         self.phase=None
         self.keys=b''
         self.dirty=False
+
+    def sync(self):
+        try:
+            self.sd.sync()
+            self.internal.sync()
+        except OSError:
+            (self.temp/'storage.warning').write_text('未能保存虚拟存储变更。重启后部分影像可能重新出现。')
 
     def close(self):
         self.pool.shutdown()
@@ -85,6 +95,8 @@ class SDExchange:
             elif self.phase=='remove' and state==b'\x01':
                 # EXS IRQ acknowledged and SDMONIT observed removal. Only now
                 # retire the previous disposable image and QEMU write overlay.
+                self.sd.sync()
+                self.sd.mount(self.incoming/'sd.entries')
                 (self.incoming/'sd.img').replace(self.temp/'sd.img')
                 (self.temp/'sd-cow.img').unlink(missing_ok=True)
                 self.command(arm,b'change sdcard sd.img raw\nsnapshot_blkdev sdcard sd-cow.img qcow2\n','insert')

@@ -7,7 +7,10 @@ if ! grep -q 'bool fp2_fixed;' "$src/hw/sd/sd.c"; then
 fi
 swiftc -O Panel.swift -o .build/Panel
 cc -O3 -Wall -Wextra icon-decode.c -o .build/icon-decode
-cp settings.inc qr.inc jpeg.inc vip.inc "$src/hw/core/"
+if ! grep -q 'Studio media journal' "$src/hw/sd/sd.c"; then
+    patch -s -d "$src" -p1 < fp2-media.patch
+fi
+cp touch.inc settings.inc qr.inc jpeg.inc vip.inc "$src/hw/core/"
 cp wire.inc "$src/hw/core/wire.inc"
 cp peripherals.inc "$src/hw/core/peripherals.inc"
 cp mailbox.inc "$src/hw/core/mailbox.inc"

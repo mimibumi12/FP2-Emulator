@@ -309,9 +309,14 @@ static void bank_event(FP2Bank *bank, hwaddr offset, unsigned size, bool write, 
                 bank->label,write?'W':'R',addr,size,value);
     }
 }
+#include "touch.inc"
 static uint64_t fp_bank_read(void *opaque,hwaddr offset,unsigned size)
 {
     FP2Bank *bank=opaque;
+    if (bank->base==0xe005000 && size==4 && touch_panel.remaining) {
+        if (offset==4) return 0x20; // RX data valid
+        if (offset==0xc) return touch_panel.fifo[5-touch_panel.remaining--];
+    }
     if (bank==vip && offset==0x10 && size==4) {
         uint32_t status=ldl_le_p(bank->bytes+offset);
         stl_le_p(bank->bytes+offset,0);
@@ -386,17 +391,18 @@ static uint64_t fp_bank_read(void *opaque,hwaddr offset,unsigned size)
     bank_event(bank,offset,size,false,value);
     return value;
 }
-// Empty I2C bus: address phase elapses and generates NACK. No ACK/data fabricated.
+// Only observed panel transactions complete. Unattached devices return NACK.
 static void update_i2c(FP2Bank *bus)
 {
     uint32_t status=ldl_le_p(bus->bytes+0x10);
     uint32_t mask=ldl_le_p(bus->bytes+0x20);
     qemu_set_irq(bus->irq, (status & ~mask & 0x2ff)!=0);
 }
-static void no_slave(void *opaque)
+static void i2c_complete(void *opaque)
 {
     FP2Bank *bus=opaque;
-    stl_le_p(bus->bytes+0x10,ldl_le_p(bus->bytes+0x10)|4);
+    uint32_t event=bus->base==0xe005000 && touch_transfer(bus->bytes) ? 1 : 4;
+    stl_le_p(bus->bytes+0x10,ldl_le_p(bus->bytes+0x10)|event);
     update_i2c(bus);
 }
 static void i2c_write(FP2Bank *bus,hwaddr off,unsigned size,uint64_t value)
@@ -405,6 +411,7 @@ static void i2c_write(FP2Bank *bus,hwaddr off,unsigned size,uint64_t value)
     uint32_t mask=ldl_le_p(base+0x20);
     switch (off) {
     case 0:
+        if (bus->base==0xe005000 && (value&0x40)) touch_panel.remaining=0;
         stl_le_p(base,value & ~0x40);
         break;
     case 8:
@@ -456,9 +463,9 @@ static void emmc_phy_write(FP2Bank *bank, uint32_t word)
     stl_le_p(bank->bytes+16,word);
 }
 // 1002 +0xd6890, +0xd6ca0 and M20V HDMAC2 at 0xe120000.
-// Clock the two virtual capture channels from the input FIFO. No host
-// microphone, guest DMA addresses or recorded audio payload are used.
-static FP2Bank *audio_dmac;
+// The virtual input is silent unless a test signal is selected. Never
+// open the host microphone or merge the samples with host-encoded movies.
+static FP2Bank *audio_dmac, *audio_input;
 static qemu_irq audio_irq[2];
 static QEMUTimer *audio_timer[2];
 
@@ -469,16 +476,101 @@ static void audio_irq_update(unsigned lane, uint32_t control)
                  ((control>>16)&7)==5);
 }
 
+// 1.01 1002 +0x292e04, +0x2a5250. Two interleaved 8 KiB blocks per
+// period in the 2 MiB capture ring. The HDMAC2 addresses are DDR offsets.
+static void audio_capture(unsigned lane, const uint8_t *r)
+{
+    static unsigned phase[2];
+    static bool test;
+    uint8_t *cfg=audio_input->bytes;
+    uint32_t addr=ldl_le_p(r+24);
+    if (ack_fd<0 || !panel_ddr ||
+        ldl_le_p(cfg+0x1054)!=0x06000001 || ldl_le_p(cfg+0x1010)!=0x90000000 ||
+        ldl_le_p(r)!=(0x830007ffu+(lane<<24)) || ldl_le_p(r+4)!=0x2a188800 ||
+        ldl_le_p(r+20) || ldl_le_p(r+28) ||
+        addr<0x50504000 || addr>=0x50704000 || (addr&0x3fff)!=lane*0x2000 ||
+        addr+0x2000>memory_region_size(panel_ddr)) return;
+
+    if (!lane) {
+        struct stat st;
+        test=lstat("audio.test",&st)==0 && S_ISREG(st.st_mode) && st.st_size==0;
+    }
+    uint8_t *dst=(uint8_t *)memory_region_get_ram_ptr(panel_ddr)+addr;
+    uint32_t level=test ? (lane ? 0x08000000u : 0x20000000u) : 0;
+    // 1 kHz square wave, 48 kHz sample clock. Keep phase across DMA periods.
+    for (unsigned i=0;i<2048;i++) {
+        stl_le_p(dst+4*i,phase[lane]<24 ? level : 0u-level);
+        if (++phase[lane]==48) phase[lane]=0;
+    }
+    memory_region_set_dirty(panel_ddr,addr,0x2000);
+    // +0xd4400 and +0xd4460 read peak latches independently of PCM.
+    uint8_t *peak=cfg+0x1058+4*lane;
+    if (ldl_le_p(peak)!=level) {
+        fprintf(stderr,"AUDIO_DMA %u %08x %08x %08x\n",lane,addr,
+                ldl_le_p(dst),ldl_le_p(dst+24*4));
+        stl_le_p(peak,level);
+    }
+}
+
 static void audio_tick(void *opaque)
 {
     unsigned lane=GPOINTER_TO_UINT(opaque);
     uint8_t *r=audio_dmac->bytes+0x20140+32*lane;
     uint32_t cmd=ldl_le_p(r);
     if (!(cmd & 0x80000000u) || ldl_le_p(r+16)!=0xe201038) return;
+    audio_capture(lane,r);
     uint32_t control=(ldl_le_p(r+4)&~0x70000u)|0x50000u;
     stl_le_p(r,cmd&0x7fffffff);
     stl_le_p(r+4,control);
     audio_irq_update(lane,control);
+}
+
+// Default 1.01 device role, no host attached. Model only the command
+// sequence Linux issues to arm SETUP reception before an enumeration.
+// DWC3 register and TRB definitions: drivers/usb/dwc3/core.h.
+static uint32_t dwc_device_write(uint8_t *regs, unsigned offset, uint32_t value)
+{
+    static unsigned resources, configured;
+    static bool listening;
+    if (offset==0xc704) { // DCTL
+        if (value&(1u<<30)) {
+            resources=configured=0;
+            listening=false;
+            value&=~(1u<<30);
+        }
+        bool run=(value&(1u<<31)) && listening;
+        stl_le_p(regs+0xc70c,run ? 0 : 1u<<22); // DSTS.DEVCTRLHLT
+        if (run) fprintf(stderr,"DWC3 EP0 waiting for SETUP\n");
+        return value;
+    }
+    if (offset<0xc80c || offset>0xc87c || (offset&15)!=12) return value;
+    unsigned ep=(offset-0xc80c)/16;
+    uint32_t p0=ldl_le_p(regs+offset-4), p1=ldl_le_p(regs+offset-8);
+    if (ldl_le_p(regs+offset-12)) return value;
+    if (value==0x409 && !ep && !p0 && !p1) { // DEPSTARTCFG
+        resources=configured=0;
+        listening=false;
+    } else if (value==0x402 && p0==1 && !p1) { // SETTRANSFRESOURCE
+        resources|=1u<<ep;
+    } else if (value==0x401 && ep<2 && (resources&(1u<<ep)) &&
+               p0==0x1000 && p1==(0x500u|(ep<<25))) { // SETEPCONFIG
+        configured|=1u<<ep;
+    } else if (value==0x406 && !ep && configured==3 && ldl_le_p(regs+0xc720)==3 &&
+               p0==4 && !(p1&15) && p1>=0xe0000000 && p1<0xff000000) {
+        // STARTTRANSFER allocates resource 1. Leave the guest's SETUP
+        // TRB in hardware ownership. There is no host to send a packet.
+        uint8_t trb[16];
+        cpu_physical_memory_read(0x400000000ULL+p1,trb,sizeof(trb));
+        if (ldl_le_p(trb+8)!=8 || ldl_le_p(trb+12)!=0xc23) return value;
+        listening=true;
+        value|=1u<<16;
+    } else if (value==0x10c08 && !ep && !p0 && !p1 && listening) {
+        listening=false; // ENDTRANSFER on disconnect, no bytes transferred
+        fprintf(stderr,"DWC3 EP0 stopped before SETUP\n");
+    } else {
+        return value;
+    }
+    return value & ~(1u<<10); // command accepted, no transfer completion
 }
 
 static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned size)
@@ -532,9 +624,9 @@ static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned siz
             timer_mod(adc_done,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+100000);
         if (offset==12 && !(value&14)) qemu_irq_lower(bank->irq);
     }
-    // A disconnected DWC3 has no in-flight transfers at device reset.
-    if (bank->base==0x19880000 && offset==0xc704 && size==4) {
-        value &= ~(1u<<30);  // DCTL.CSFTRST self-clears
+    if (bank->base==0x19880000 && size==4) {
+        if (!getenv("FP2_SSD")) value=dwc_device_write(bank->bytes,offset,value);
+        else if (offset==0xc704) value&=~(1u<<30);
     }
     if (bank->base==0x19810000 && offset==16 && size==4 && getenv("FP2_PHY")) {
         emmc_phy_write(bank,value);
@@ -689,20 +781,33 @@ static void fp_devices(DeviceState *ic)
             FP2Bank *bus=fp_bank(bus_names[i],i==3?0xdff7000:0xe005000+i*0x400,0x400);
             if(getenv("FP2_I2C")){
                 bus->irq=qdev_get_gpio_in(ic,236+i);
-                bus->transfer=timer_new_ns(QEMU_CLOCK_VIRTUAL,no_slave,bus);
+                bus->transfer=timer_new_ns(QEMU_CLOCK_VIRTUAL,i2c_complete,bus);
                 stl_le_p(bus->bytes+0x20,0x2ff);
             }
         }
         if (getenv("FP2_USB")) {
             fp_bank("usb-wrapper",0x1ba60000,0x20000);
             // FP2 1.01 DT /soc/usb31@19880000/dwc3@19880000, peripheral mode.
-            // No cable or host attached. Model only the controller probe.
             FP2Bank *dwc=fp_bank("dwc3-peripheral",0x19880000,0x10000);
             // GSNPSID and GCTL reset values from QEMU hw/usb/hcd-dwc3.c.
             // Endpoint counts and PHY type are modelling assumptions.
-            stl_le_p(dwc->bytes+0xc120,0x5533330a);
+            if (getenv("FP2_SSD")) {
+                // Optional USB host test fixture. DWC31 1.20a host-only
+                // capabilities are simulated. MMIO and SPI 185 follow the DT.
+                DeviceState *xhci=qdev_new("sysbus-xhci");
+                qdev_prop_set_uint32(xhci,"intrs",1);
+                SysBusDevice *bus=SYS_BUS_DEVICE(xhci);
+                sysbus_realize_and_unref(bus,&error_fatal);
+                sysbus_mmio_map_overlap(bus,0,0x19880000,1);
+                sysbus_connect_irq(bus,0,qdev_get_gpio_in(ic,185));
+                stl_le_p(dwc->bytes+0xc120,0x33310000);
+                stl_le_p(dwc->bytes+0xc1a0,0x3132302a);
+                stl_le_p(dwc->bytes+0xc140,0x40204049);
+            } else {
+                stl_le_p(dwc->bytes+0xc120,0x5533330a);
+                stl_le_p(dwc->bytes+0xc140,0);  // device
+            }
             stl_le_p(dwc->bytes+0xc110,0x30c13004);
-            stl_le_p(dwc->bytes+0xc140,0);  // device
             stl_le_p(dwc->bytes+0xc144,1u<<15);  // one IRQ
             stl_le_p(dwc->bytes+0xc14c,(8u<<12)|(4u<<18)|1u|(1u<<2));
             stl_le_p(dwc->bytes+0xc70c,1u<<22);  // DEVCTRLHLT
@@ -780,7 +885,7 @@ static void fp_devices(DeviceState *ic)
             fp_bank("spi3",0xdd00000,0x1000);
         }
         if (getenv("FP2_SLOTS")) {
-            fp_bank("audio-config",0xe200000,0x10000);
+            audio_input=fp_bank("audio-config",0xe200000,0x10000);
             FP2Bank *dma=fp_bank("peri-dma",0xe100000,0x40000);
             if (getenv("FP2_PIPE")) {
                 audio_dmac=dma;
@@ -813,7 +918,13 @@ static void fp_devices(DeviceState *ic)
             fp_bank("xm6-mailbox",0x1d001000,0x904);
             FP2Bank *cnn=fp_bank("cnn-config",0x1d040000,0x1000);
             if (getenv("FP2_LIVE") && getenv("FP2_MT")) vip_init(ic,cnn);
-            fp_bank("tl4-control",0xdf80000,0x1000);
+            FP2Bank *tl4=fp_bank("tl4-control",0xdf80000,0x1000);
+            // 1002 +0x262ff4 requires an idle core before the IMU task
+            // loads TL4 code/data (+0x263098, +0x2630b8). No DSP execution
+            // or simulated boot acknowledgement. Round each range to 4 KiB.
+            stl_le_p(tl4->bytes+4,1);
+            add_ram("tl4-code",0x1e000000,0x10000);
+            add_ram("tl4-data",0x1e200000,0x12000);
             add_ram("xm6-memory",0x1c000000,0x80000);
             add_ram("xm6-workspace",0x1c200000,0x10000);
         }

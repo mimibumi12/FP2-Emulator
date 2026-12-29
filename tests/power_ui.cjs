@@ -1,7 +1,7 @@
 // Test the unmodified local server and renderer. A temporary WebKit route
 // observes texture uploads and render submission, never replaces the frames.
 const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.checks']}))
-const {spawn}=require('node:child_process')
+const {spawn,execFileSync}=require('node:child_process')
 const {once}=require('node:events')
 const {mkdtempSync,rmSync}=require('node:fs')
 const {join,resolve}=require('node:path')
@@ -13,6 +13,8 @@ async function test(){
  const app=process.argv[2]?resolve(process.argv[2],'Contents'):null
  const runtime=app?join(app,'Resources/Runtime'):resolve(__dirname,'..')
  const py=app?join(app,'MacOS/studio-python'):join(runtime,'FP2-VM/native/.venv/bin/python')
+ execFileSync(py,[join(runtime,'launcher.py'),'--prepare',resolve(__dirname,'../原厂资料/FP2_V101.BIN')],
+  {cwd:runtime,env:{...process.env,HOME:home}})
  const p=spawn(py,['-Bu',join(runtime,'launcher.py')],{cwd:runtime,env:{...process.env,HOME:home}})
  p.stderr.resume()
  try{

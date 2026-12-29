@@ -19,6 +19,8 @@ def check(vm):
         if photo:
             jpeg=photo.read_bytes()
             expected=studio_image.prepare(jpeg,preview=True)
+        # The live flag can precede replacement of the SYSTEM menu frame.
+        old_frame=vm.display()[0]['frame'] if keys and live else None
         if keys:
             assert vm.key(keys.encode())==204
         end=time.monotonic()+timeout
@@ -26,7 +28,7 @@ def check(vm):
         while time.monotonic()<end:
             state,pixels=vm.display()
             assert state['state'] in ('starting','running') and not state.get('warning'),state
-            if pixels:
+            if pixels and state['frame']!=old_frame:
                 seen=hashlib.sha256(pixels).hexdigest()[:12]
                 matches=not photo or (state['playback'] and same_photo(pixels,expected))
                 if (matches and seen.startswith(digest) and (live is None or state['live']==live)
@@ -65,6 +67,7 @@ def check(vm):
     wait('m',digest='1cb14b71b1ad',live=True,storage='internal')
     vm.set_scene('chart')
     internal=photograph(vm.card.internal_root)
+    assert sd.name=='FP_00002.JPG' and internal.name=='FP_00003.JPG'
     vm.set_scene('black')
     vm.control('restart')  # boot from both libraries and the saved camera setting
     wait(live=True,storage='internal',timeout=45)

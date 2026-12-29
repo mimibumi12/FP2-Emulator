@@ -46,7 +46,17 @@ static void missing(hwaddr addr, unsigned size, bool write)
 static uint64_t rd(void *opaque,hwaddr addr,unsigned size)
 {missing(addr,size,false);return 0;}
 static void wr(void *opaque,hwaddr addr,uint64_t data,unsigned size)
-{missing(addr,size,true);}
+{
+    // Studio: the RTOS event notifier stores a 32-bit result to physical
+    // address zero after an SD format. Model an unconnected write cycle,
+    // with no storage or readback. Keep diagnostic boards strict.
+    if (!addr && size==4 && current_cpu && getenv("FP2_CARD") &&
+        CPU_GET_CLASS(current_cpu)->get_pc(current_cpu)==0x4d359691cULL) {
+        fprintf(stderr,"FP2 unconnected word write at 0, data=%08x\n",(unsigned)data);
+        return;
+    }
+    missing(addr,size,true);
+}
 static const MemoryRegionOps missing_ops={
     .read=rd,.write=wr,.endianness=DEVICE_LITTLE_ENDIAN,
     .impl={.min_access_size=1,.max_access_size=8,.unaligned=true},

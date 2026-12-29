@@ -56,7 +56,7 @@ def check(home, runtime, executable):
             assert line.startswith(b'FP2_IMPORT='),line
             return json.loads(line[11:])
         serial=0
-        def wait(active,menu=False):
+        def wait(active,menu=False,icons=False):
             nonlocal serial
             end=time.monotonic()+40
             h=''
@@ -68,16 +68,42 @@ def check(home, runtime, executable):
                 if pixels:
                     serial=info['frame']
                     h=hashlib.sha256(pixels).hexdigest()[:10]
+                    if icons:
+                        if h=='2dd81af251':return h,pixels
+                        continue
                     if menu and (h in chart or h in ('d9a7ea3a96','e1f7d38f19')):continue
                     if not menu and h not in chart:continue
                     print(active[:8], 'MENU' if menu else 'boot',h,flush=True)
                     return h,pixels
             raise AssertionError((active,h))
+        def exchange():
+            nonlocal serial
+            request('photo',b'')
+            request('key',b'p',204)
+            deadline=time.monotonic()+12
+            while time.monotonic()<deadline:
+                reply=request('display?after='+str(serial))
+                info,pixels=reply if isinstance(reply,tuple) else (reply,None)
+                assert not info.get('newPhotos') and not info.get('warning'),info
+                if pixels:
+                    serial=info['frame']
+                    if info['playback'] and hashlib.sha256(pixels).hexdigest().startswith('d61b18c968'):
+                        print('Verified import, SD exchange and original playback OK',flush=True)
+                        break
+            else:raise AssertionError('No updated picture from imported firmware')
         assert request('firmware')['active']=='builtin'
         assert 'error' in install(home)
         original=install(BIN)['item']
         assert not original['custom']
-        demo=install(source.parent)['item']
+        # The standalone main from images/1002 is the second block payload.
+        assert install(SOURCE.parent/'images/1002/01_main.bin')['item']==original
+        split=SOURCE.parent/'resources/3004'
+        assert install(split)['item']==original
+        assert 'error' in install(SOURCE.parent/'images/0002/01_main.bin')
+        main=source.parent/'01_main.bin'
+        main.write_bytes((source/'1002.bin').read_bytes()[90144:17532048])
+        demo=install(main)['item']
+        assert install(source.parent)['item']==demo
         assert demo['changed']==['1002']
         assert len(request('firmware')['items'])==3
         assert wait('builtin')[0] in chart
@@ -99,11 +125,40 @@ def check(home, runtime, executable):
                 PIL.Image.frombytes('RGBA',(1024,682),frame,'raw','BGRA').save(ROOT/'.checks/studio-1.1'/(label+'.png'))
         assert changed!=stock, 'custom menu was not rendered'
         assert request('firmware')['active']==target
+        request('key',b'h',204)
+        wait(target)
+        exchange()
+        request('key',b'h',204)
+        wait(target)
+        request('key',b'm',204)
+        assert wait(target,True)[1]==changed
         request('key',b'lddoouro',204)
         deadline=time.monotonic()+10
         while time.monotonic()<deadline:
             if wait(target,True)[0]=='1b1a38c505':break
         else:raise AssertionError('language selection')
+        # Flip a literal in a private copy of the first 3004 stream. The
+        # change is visible only if 1002 reads the new eMMC icon bytes.
+        icons=home/'3004'
+        shutil.copytree(split,icons)
+        with (icons/'part_1.bin').open('r+b') as f:
+            f.seek(1)
+            assert f.read(1)==b'\x86'
+            f.seek(1)
+            f.write(b'\x06')
+        graphic=install(icons)['item']
+        assert graphic['changed']==['3004']
+        assert request('firmware',graphic['id'].encode())['state']=='starting'
+        deadline=time.monotonic()+40
+        while time.monotonic()<deadline:
+            info=request('state')
+            assert info['state'] in ('starting','running') and 'warning' not in info,info
+            if info.get('live') and info['state']=='running':break
+            time.sleep(.05)
+        else:raise AssertionError('icon firmware failed to boot')
+        request('key',b'm',204)
+        assert wait(graphic['id'],icons=True)[1]!=stock
+        print('Imported 3004 streams changed stock menu glyphs',flush=True)
         assert request('firmware',b'builtin')['state']=='starting'
         assert (profile/'Profiles'/target/'fp2-1002.settings').is_file()
         wait('builtin')
@@ -113,19 +168,7 @@ def check(home, runtime, executable):
         # A verified import of the stock BIN has the same SD monitor.
         assert request('firmware',original['id'].encode())['state']=='starting'
         wait(original['id'])
-        request('photo',b'')
-        request('key',b'p',204)
-        deadline=time.monotonic()+12
-        while time.monotonic()<deadline:
-            reply=request('display?after='+str(serial))
-            info,pixels=reply if isinstance(reply,tuple) else (reply,None)
-            assert not info.get('newPhotos') and not info.get('warning'),info
-            if pixels:
-                serial=info['frame']
-                if info['playback'] and hashlib.sha256(pixels).hexdigest().startswith('d61b18c968'):
-                    print('Verified import, SD exchange and original playback OK',flush=True)
-                    break
-        else:raise AssertionError('No updated picture from imported firmware')
+        exchange()
     finally:
         proc.stdin.close()
         assert proc.wait(timeout=20)==0
@@ -139,4 +182,6 @@ if __name__=='__main__':
         runtime=app/'Resources/Runtime'
         executable=app/'MacOS/studio-python'
     with tempfile.TemporaryDirectory(prefix='fp2-firmware-') as d:
+        subprocess.run([executable, runtime/'launcher.py', '--prepare', BIN],
+                       cwd=runtime, env=dict(os.environ, HOME=d), check=True)
         check(Path(d),runtime,executable)

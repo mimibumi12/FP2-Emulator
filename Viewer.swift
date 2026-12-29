@@ -138,7 +138,7 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         view.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('firmware-import',{detail:result}))",
                                  arguments:["result":result], in:nil, in:.page)
     }
-    func chooseFirmware() {
+    func chooseFirmware(setup: Bool = false) {
         guard !importing else { return }
         guard window.attachedSheet == nil else {
             importDone(["error":"请先关闭其他对话框。"])
@@ -146,13 +146,14 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         }
         importing=true
         let panel=NSOpenPanel()
-        panel.title="导入 FP2 固件"
-        panel.message="选择原厂 1.01 升级包或可信的分段文件夹。导入后可在列表中切换。"
-        panel.prompt="导入"
-        panel.canChooseDirectories=true
+        panel.title=setup ? "选择 FP2 1.01 原厂固件" : "导入 FP2 固件"
+        panel.message=setup ? "请选择完整的 FP2_V101.BIN。校验后保存在本机，下次打开自动加载。"
+                            : "选择 FP2 1.01 升级包、segments 文件夹、images/1002/01_main.bin 或 resources/3004 文件夹。"
+        panel.prompt=setup ? "导入并启动" : "导入"
+        panel.canChooseDirectories = !setup
         panel.canChooseFiles=true
         panel.allowsMultipleSelection=false
-        if let bin=UTType(filenameExtension:"bin") { panel.allowedContentTypes=[bin,.folder] }
+        if let bin=UTType(filenameExtension:"bin") { panel.allowedContentTypes=setup ? [bin] : [bin,.folder] }
         panel.beginSheetModal(for:window) { [weak self] result in
             guard let self else { return }
             guard result == .OK, let path=panel.url?.path else {
@@ -160,7 +161,8 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
                 return
             }
             do {
-                var line=try JSONEncoder().encode(["import":path])
+                let command = setup ? "setup" : "import"
+                var line=try JSONEncoder().encode([command:path])
                 line.append(10)
                 try self.control.fileHandleForWriting.write(contentsOf:line)
             } catch {
@@ -176,6 +178,8 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             return
         }
         switch message.body as? String {
+        case "setup":
+            chooseFirmware(setup: true)
         case "firmware":
             chooseFirmware()
         case "fullscreen":

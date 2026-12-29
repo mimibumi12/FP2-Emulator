@@ -51,13 +51,19 @@ change(root/'studio_card.py',T/'studio_card.py',[
  ("shutil.which('ffmpeg',path='/opt/homebrew/bin:/usr/local/bin:/usr/bin')","str(Path(__file__).resolve().parents[2]/'MacOS/ffmpeg')"),
  ("'libx264','-tune','zerolatency','-threads','2','-preset','ultrafast','-crf','18'","'h264_videotoolbox','-allow_sw','1','-realtime','1','-b:v','1M'")])
 cp(nat/'sd_exchange.py',N/'sd_exchange.py')
+cp(nat/'media_journal.py',N/'media_journal.py')
 cp(nat/'settings.py',N/'settings.py')
 cp(nat/'firmware_store.py',N/'firmware_store.py')
-change(nat/'firmware.py',N/'firmware.py',[("ROOT=Path(os.environ.get('FP2_INPUT',DEFAULT))","ROOT=OUTPUT")])
+# Standalone Studio has no analysis tree or fallback to extracted files.
+firmware=(nat/'firmware.py').read_text()
+(N/'firmware.py').write_text(firmware[:firmware.index('PROJECT=')] +
+                            'DEFAULT=ROOT=ORIGINAL\n' + firmware[firmware.index('EXPECTED='):])
+change(nat/'firmware_bin.py',N/'firmware_bin.py',[
+ ("Path(__file__).resolve().parent/'.build/fp2-bin.dylib'","Path(__file__).resolve().parents[4]/'Frameworks/fp2-bin.dylib'")])
+run('cc','-O3','-Wall','-Wextra','-dynamiclib',nat/'firmware_bin.c','-o',F/'fp2-bin.dylib')
 change(nat/'companion.py',N/'companion.py',[("Path(__file__).resolve().parent/'.build/rxbuild/qemu-system-rx'","Path(__file__).resolve().parents[4]/'MacOS/qemu-system-rx'")])
 change(nat/'media.py',N/'media.py',[("Path(__file__).resolve().parent/'.build/icon-decode'","Path(__file__).resolve().parents[4]/'MacOS/icon-decode'")])
 change(nat/'diagnose.py',N/'diagnose.py',[("HERE / '.build/qbuild/qemu-system-aarch64'","HERE.parents[3]/'MacOS/qemu-system-aarch64'"),("HERE/'.build'/","temp/")])
-for n in ('1002.bin','2000.bin','3004.bin'):cp(root.parent/'FP2-Analysis/output/FP2_V101_完整提取/segments'/n,T/'output/segments'/n)
 for f in (site/'FATtools').rglob('*.py'):cp(f,T/f.relative_to(site))
 change(site/'FATtools/mkfat.py',T/'FATtools/mkfat.py',[("if pref_enc == 'UTF-8':","if pref_enc.upper() == 'UTF-8':")])
 cp(site/'hexdump.py' ,T/'hexdump.py')

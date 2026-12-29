@@ -3,6 +3,7 @@ The guest gets a private exFAT view. The recorder publishes completed files
 only, never screen captures, audio from a microphone, or real camera data.
 """
 import datetime
+import json
 import os
 from pathlib import Path
 import re
@@ -13,8 +14,8 @@ import tempfile
 import threading
 import time
 
-STILL = re.compile(r'DCIM/[0-9]{6}[_A-Z][0-9]/FP_([0-9]{5})\.JPG')
-CLIP = re.compile(r'CINEMA/A([0-9]{3})_([0-9]{3})_[0-9]{8}\.MOV')
+STILL = re.compile(r'DCIM/[0-9]{6}[_A-Z][0-9]/(?:FP|_F)_([0-9]{5})\.JPG')
+CLIP = re.compile(r'CINEMA/[A-Z]([0-9]{3})_([0-9]{3})_[0-9]{8}\.MOV')
 # Allow for exFAT metadata. The emulated eMMC also reserves its final
 # 0x2a0000 sectors for private camera data, including the original UI icons.
 CAPACITY = 64 * 1024**3 - 32 * 1024**2
@@ -22,17 +23,39 @@ INTERNAL_CAPACITY = CAPACITY - 0x2a0000 * 512
 CLUSTER = 128 * 1024
 
 
-def media_paths(root):
+def exclusion_path(root):
+    return root.parent/('.'+root.name+'-removed.json')
+
+
+def exclusions(root):
+    path=exclusion_path(root)
+    if not path.is_symlink() and path.is_file():
+        try:
+            data=json.loads(path.read_text())
+            if isinstance(data,dict):
+                return data
+        except (ValueError,OSError):
+            pass
+    return {}
+
+
+def identity(stat):
+    return [stat.st_ino,stat.st_size,stat.st_mtime_ns]
+
+
+def media_paths(root,*,include_removed=False):
     if root.is_symlink():
         return
-    for folder, pattern, valid in (('DCIM','*/FP_*.JPG',STILL),('CINEMA','A*.MOV',CLIP)):
+    hidden={} if include_removed else exclusions(root)
+    for folder, pattern, valid in (('DCIM','*/*_*.JPG',STILL),('CINEMA','*.MOV',CLIP)):
         base=root/folder
         if base.is_symlink():
             continue
         for path in base.glob(pattern):
             if (valid.fullmatch(path.relative_to(root).as_posix()) and
                     not path.parent.is_symlink() and not path.is_symlink() and path.is_file()):
-                yield path
+                if hidden.get(path.relative_to(root).as_posix())!=identity(path.stat()):
+                    yield path
 
 
 class CardError(Exception):
@@ -206,9 +229,11 @@ class VirtualCard:
         p=root/name
         if p.is_symlink() or p.parent.is_symlink() or p.parent.parent.is_symlink() or not p.is_file():
             return None
+        if exclusions(root).get(name)==identity(p.stat()):
+            return None
         return p
 
-    def _destination(self,video):
+    def _destination(self,video,reset):
         if self.closed or not self.ffmpeg:
             raise CardError('无法启动本地影像编码器。')
         if self.proc:
@@ -222,21 +247,38 @@ class VirtualCard:
         free=min(capacity-used,shutil.disk_usage(self.root).free-32*1024**2)
         if free<2*1024**2:
             raise CardError('存储空间不足。')
+        # 1.01 SYSTEM > File Name / Number. The host encoder sees the
+        # firmware's two numbering modes. Only count published media, never
+        # write an index or guest settings, and charge space to this drive.
+        # Removed originals no longer consume guest capacity, but their
+        # names are still occupied in the host archive.
+        paths=list(media_paths(self.root,include_removed=True))
         day=datetime.date.today()
+        other=self.internal_root if self.storage=='sd' else self.sd_root
+        if not reset:
+            paths.extend(media_paths(other,include_removed=True))
         if video:
-            n=max(((int(m[1])-1)*999+int(m[2]) for p in paths
-                   if (m:=CLIP.fullmatch(p.relative_to(self.root).as_posix()))),default=0)
-            volume,clip=divmod(n,999)
-            if volume>=999:
-                raise CardError('视频编号已用尽。')
-            target=self.root/'CINEMA'/f'A{volume+1:03d}_{clip+1:03d}_{day:%Y%m%d}.MOV'
+            # Studio still records the stock A001 reel. Other camera IDs
+            # and reels are playable, but don't consume this reel's numbers.
+            clip=1+max((int(p.name[5:8]) for p in paths if p.name.startswith('A001_')),default=0)
+            if clip>999:
+                raise CardError('A001 的剪辑编号已用尽。')
+            target=self.root/'CINEMA'/f'A001_{clip:03d}_{day:%Y%m%d}.MOV'
         else:
-            n=1+max((int(m[1]) for p in paths if (m:=STILL.fullmatch(p.relative_to(self.root).as_posix()))),default=0)
+            date=f'{day:%y%m%d}'
+            groups='_ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+            group,n=max(((groups.index(p.parent.name[6]),int(p.stem[3:]))
+                         for p in paths if p.suffix=='.JPG' and
+                         (not reset or p.parent.name.startswith(date))),default=(0,0))
+            n+=1
             if n%10000==0:
                 n+=1
             if n>99999:
+                group+=1
+                n=1
+            if group>=len(groups):
                 raise CardError('照片编号已用尽。')
-            target=self.root/'DCIM'/f'{day:%y%m%d}_{n//10000}'/f'FP_{n:05d}.JPG'
+            target=self.root/'DCIM'/f'{date}{groups[group]}{n//10000}'/f'FP_{n:05d}.JPG'
         if target.parent.is_symlink() or target.parent.parent.is_symlink():
             raise CardError('存储目录无效。')
         target.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -248,9 +290,9 @@ class VirtualCard:
         os.link(temp,target)  # same volume, atomic and never overwrites a take
         return self._describe(target)
 
-    def photo(self,source=None,step=0):
+    def photo(self,source=None,step=0,*,reset=False):
         with self.lock:
-            target,free=self._destination(False)
+            target,free=self._destination(False,reset)
             if source is not None:
                 from studio_image import jpeg
                 try:
@@ -271,9 +313,9 @@ class VirtualCard:
                 temp.flush()
                 return self._publish(Path(temp.name),target)
 
-    def begin(self,source=None):
+    def begin(self,source=None,*,reset=False):
         with self.lock:
-            self.target,free=self._destination(True)
+            self.target,free=self._destination(True,reset)
             from studio_image import video_pair,black
             try:
                 if source is None:

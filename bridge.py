@@ -76,6 +76,7 @@ def run_worker(profile=None, media_root=None):
             print(json.dumps(str(temp)), file=pipe, flush=True)
 
         def save(self):
+            self.exchange.sync()
             if self.settings:
                 self.settings.sync()
                 if self.settings.error:
@@ -192,7 +193,7 @@ class Session:
         self.lock = threading.RLock()
         self.base_warning = self.warning
         self.firmware = 'builtin'
-        self.stock_program = True
+        self.sd_exchange = True
         self.store = self.profile/'Firmware' if self.profile else None
         self.boot_deadline = None
         self.worker = self.screen = self.stamp = self.pixels = None
@@ -203,12 +204,14 @@ class Session:
         self.mode = 0
         self.live = False
         self.photo_step = 0
+        self.reset_photo = self.reset_movie = False
         self.render = ThreadPoolExecutor(max_workers=1)
         self.pending = None
         self.rendered = None
         self.usb = False
         self.playing = False
         self.scene_warning = None
+        self.audio_test = False
         self.new_photos = False
         self.serial = 0
         self.closed = False
@@ -217,41 +220,59 @@ class Session:
     def firmware_list(self):
         from firmware_store import versions
         with self.lock:
+            if self.firmware is None:
+                return dict(active=None, items=[], writable=False)
             items = [dict(id='builtin', name='FP2 1.01', custom=False, changed=[])]
             if self.store and self.store.exists():
                 items.extend(versions(self.store))
             return dict(active=self.firmware, items=items, writable=self.store is not None)
 
+    def setup_firmware(self, path):
+        # Only the native picker can supply a path. Keep the viewer alive
+        # during the copy and publish the ready state only after validation.
+        from firmware_bin import ORIGINAL, import_bin
+        if self.firmware is not None or self.closed:
+            raise ValueError('已加载固件，请使用固件管理。')
+        import_bin(path, ORIGINAL)
+        with self.lock:
+            self.firmware = 'builtin'
+            self.warning = self.base_warning
+            self.start()
+
     def import_firmware(self, path):
         # This path comes only from the native file chooser via the parent
         # pipe. The loopback API accepts package IDs, never host paths.
         from firmware_store import install
+        if self.firmware is None:
+            raise ValueError('请先选择原厂完整固件。')
         if not self.store or self.closed:
-            raise ValueError('本窗口仅可使用内置固件。')
+            raise ValueError('本窗口仅可使用本机默认固件。')
         return install(self.store, path)
 
     def switch_firmware(self, selected):
         from firmware_store import verify
         with self.lock:
+            if self.firmware is None:
+                raise ValueError('请先选择原厂完整固件。')
             if self.closed or self.card.proc is not None:
                 raise ValueError('请先结束录像再切换固件。')
-            stock_program = True
+            sd_exchange = True
             if selected != 'builtin':
                 if not self.store or not re.fullmatch('[a-f0-9]{64}',selected):
                     raise ValueError('固件编号无效。')
                 # Validate before disturbing the current session. The worker
                 # independently checks the actual bytes it consumes.
-                stock_program = '1002' not in verify(self.store, selected)['changed']
+                sd_exchange = verify(self.store, selected, check_sd=True)['sd_exchange']
             self._stop()
             self.firmware = selected
-            self.stock_program = stock_program
+            self.sd_exchange = sd_exchange
             self.warning = self.base_warning
             self.start()
             return self.state()
 
     def start(self):
         with self.lock:
-            if self.closed or self.worker is not None:
+            if self.closed or self.firmware is None or self.worker is not None:
                 return
             self.error = None
             self.off = False
@@ -259,6 +280,8 @@ class Session:
             self.new_photos = False
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith(('FP2_', 'RX_', 'QEMU_', 'DYLD_', 'PYTHON'))}
+            if os.environ.get('FP2_STUDIO_BIN'):
+                env['FP2_STUDIO_BIN'] = '1'
             profile = self.profile
             self.boot_deadline = None
             if self.firmware != 'builtin':
@@ -279,7 +302,9 @@ class Session:
         self.rendered = self.pending = None
         self.usb = self.playing = self.live = False
         self.photo_step = 0
+        self.reset_photo = self.reset_movie = False
         self.scene_warning = None
+        self.audio_test = False
         p = self.worker
         self.worker = self.screen = self.stamp = self.pixels = None
         self.error = None
@@ -301,7 +326,7 @@ class Session:
         with self.lock:
             if action in ('restart','stop'):
                 try:
-                    self.card.finish()
+                    self._finish_recording()
                 except (OSError,CardError):
                     self.warning='本次录像未能保存，请检查可用空间。'
             if action == 'restart':
@@ -335,8 +360,22 @@ class Session:
 
     def scene_info(self):
         return dict(source=self.source, mode=self.mode, look=studio_image.MODES[self.mode],
-                    live=self.live, storage='usb' if self.usb else self.card.storage,
-                    playback=self.playing, newPhotos=self.new_photos)
+                    live=self.live, audioTest=self.audio_test, storage='usb' if self.usb else self.card.storage,
+                    playback=self.playing, newPhotos=self.new_photos, sdExchange=self.sd_exchange)
+
+    def set_audio_test(self, enabled):
+        with self.lock:
+            if self.closed or self.off or not self.worker or not self.screen or not self.pixels:
+                raise CardError('请先打开相机。')
+            if self.audio_test!=enabled:
+                marker=self.screen.with_name('audio.test')
+                if enabled:
+                    marker.touch(exist_ok=False)
+                else:
+                    marker.unlink(missing_ok=True)
+                self.audio_test=enabled
+                self.worker.stdin.write(b'!')
+            return self.scene_info()
 
     def _publish(self, frame):
         if len(frame) != SCREEN_BYTES:
@@ -373,11 +412,13 @@ class Session:
             state=self.screen.with_name('scene.state').read_bytes()
         except FileNotFoundError:
             return
-        if len(state)!=6 or state[0] not in studio_image.MODES:
+        if len(state) not in (6,8) or state[0] not in studio_image.MODES:
             return
         self.mode,self.live=state[0],bool(state[1])
         self.playing=bool(state[3])
         self.photo_step=int.from_bytes(state[4:6],"little")
+        if len(state)==8:
+            self.reset_photo,self.reset_movie=state[6:]
         self.usb=state[2]==1
         storage='internal' if state[2]==2 else 'sd'
         if not self.usb and storage!=self.card.storage and not self.card.proc:
@@ -409,7 +450,7 @@ class Session:
             return
         if p.poll() is not None:
             self._stop()
-            self.error = ('导入的固件已退出，可切回内置 1.01。' if self.firmware!='builtin'
+            self.error = ('导入的固件已退出，可切回原厂 1.01。' if self.firmware!='builtin'
                           else '虚拟机已意外退出，请检查运行环境并重新启动。')
             return
         if self.screen is None and select.select([p.stdout], [], [], 0)[0]:
@@ -419,7 +460,7 @@ class Session:
         if (self.boot_deadline and not self.off and time.monotonic()>self.boot_deadline
                 and (self.screen is None or not self.screen.is_file())):
             self._stop()
-            self.error = '导入的固件启动超时，可切回内置 1.01。'
+            self.error = '导入的固件启动超时，可切回原厂 1.01。'
             return
         if self.screen is None or self.off:
             return
@@ -451,6 +492,8 @@ class Session:
         deadline = time.monotonic() + .65
         while True:
             with self.lock:
+                if self.firmware is None:
+                    return dict(state='setup', frame=0, firmware=None, warning=self.warning), None
                 self._refresh()
                 if self.error:
                     return dict(state='error',frame=0,error=self.error,firmware=self.firmware), None
@@ -482,7 +525,7 @@ class Session:
     def _media_changed(self):
         # Only a removable card has a verified change notification. A
         # closed pipe must not turn a durable capture into a failed save.
-        if self.card.storage=='sd' and self.stock_program:
+        if self.worker and self.card.storage=='sd' and self.sd_exchange:
             try:
                 if self.worker.stdin.write(b'@')==1:
                     return
@@ -490,16 +533,20 @@ class Session:
                 pass
         self.new_photos=True
 
+    def _finish_recording(self):
+        # Standby stops the encoder but keeps the same pair of mounted disks.
+        result=self.card.finish()
+        if result.get('item'):
+            self._media_changed()
+        return result
+
     def capture(self, action):
         with self.lock:
             self._refresh()
             if self.off or self.pixels is None or not self.worker:
                 raise CardError('请先打开相机。')
             if action=='finish':
-                result=self.card.finish()
-                if result.get('item'):
-                    self._media_changed()
-                return result
+                return self._finish_recording()
             if not self.live:
                 raise CardError('请先返回取景画面。')
             if self.usb:
@@ -514,10 +561,10 @@ class Session:
                 tmp.flush()
                 path=Path(tmp.name)
                 if action=='photo':
-                    item=self.card.photo(path,self.photo_step)
+                    item=self.card.photo(path,self.photo_step,reset=self.reset_photo)
                     self._media_changed()
                     return dict(item=item)
-                return self.card.begin(path)
+                return self.card.begin(path,reset=self.reset_movie)
 
     def scan(self, data):
         with self.lock:
@@ -540,6 +587,23 @@ class Session:
                     ready.unlink(missing_ok=True)
             self.worker.stdin.write(b'!')
             return {'scanning':True}
+
+    def touch(self, data):
+        # One little-endian panel sample. A release is a distinct sample
+        # even if the host's entire tap fits between two I2C transactions.
+        if len(data)!=4 or (data!=bytes([255])*4 and
+                (int.from_bytes(data[:2],'little')>=1024 or int.from_bytes(data[2:],'little')>=682)):
+            return 400
+        with self.lock:
+            if self.closed or self.off or not self.worker or not self.screen or not self.pixels:
+                return 409
+            try:
+                with self.screen.with_name('touch').open('ab') as f:
+                    f.write(data)
+                self.worker.stdin.write(b'!')
+            except OSError:
+                return 503
+            return 204
 
     def key(self, data):
         if not 1<=len(data)<=24 or not KEYS.issuperset(data):
@@ -669,6 +733,22 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 return self.reply(422,{'error':'无法读取固件副本，请检查文件是否完整。'})
         path = self.path.partition('?')[0]
+        if path=='/api/touch':
+            if (self.headers.get('Transfer-Encoding') or self.headers.get_all('Content-Length',[])!=['4']
+                    or self.headers.get_content_type()!='text/plain'):
+                return self.reply(400)
+            return self.reply(self.server.session.touch(self.rfile.read(4)))
+        if path=='/api/audio-test':
+            if (self.headers.get_content_type()!='text/plain' or self.headers.get('Transfer-Encoding')
+                    or self.headers.get_all('Content-Length',[])!=['1']
+                    or (data:=self.rfile.read(1)) not in (b'0',b'1')):
+                return self.reply(400,{'error':'电平测试信号无效。'})
+            try:
+                return self.reply(200,self.server.session.set_audio_test(data==b'1'))
+            except CardError as e:
+                return self.reply(409,{'error':str(e)})
+            except OSError:
+                return self.reply(503,{'error':'无法切换电平测试信号。'})
         if path in ('/api/scene/chart','/api/scene/black','/api/scene/image'):
             sizes=self.headers.get_all('Content-Length',[])
             upload=path=='/api/scene/image'

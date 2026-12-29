@@ -58,6 +58,9 @@ with tempfile.TemporaryDirectory(prefix='studio-upgrade-') as folder:
         api('key',b'mlddoouro')
         wait('1b1a38c505')
         print('1.1 set Chinese, imported 1.01, captured a virtual photo',flush=True)
+    app=Path(sys.argv[2]).resolve()/'Contents'
+    subprocess.run([app/'MacOS/studio-python',app/'Resources/Runtime/launcher.py','--prepare',path],
+                   env=dict(os.environ,HOME=folder),check=True)
     with run(sys.argv[2],home) as (_,api,wait):
         assert api('firmware')['items']==library
         assert api('card')['items'][0]['id']==photo

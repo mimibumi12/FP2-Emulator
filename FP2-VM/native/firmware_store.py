@@ -5,13 +5,13 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import tempfile
 
-from firmware import DEFAULT, STOCK
+from firmware import ROOT as DEFAULT, STOCK, original_segment
+from firmware_bin import BIN_SIZE, NAME, import_bin, read_region, verify_bin
 from media import decode_icons, icon_table
 
-BIN_SHA = '936bf6b2fb70cbd5de2acf64d16883dc2189cc90d2116ac333a87e642645583a'
-BIN_SIZE = 130901760
 # App is the second MILBEAUT block. Preserve all headers, the boot stage,
 # the first 64 KiB of the app, and every byte after the app (including
 # kernel, initramfs, device tree and the final data block).
@@ -19,6 +19,7 @@ APP_START, APP_END = 90144, 17532048
 PREFIX_SHA = '6a7d1f69b0870e9b57ae916ffcaec0f0bc8278d87baf89395dd3636e027547f4'
 SUFFIX_SHA = 'b58f8267b3b2cf46dc2595588acedff2c9280f80e0a8768c8dc1b2c1faa9e1fb'
 SIZES = {'1002': 59022448, '2000': 131072, '3004': 512 + 0x2880000}
+ICON_FILES = ('header.bin', 'part_1.bin', 'part_2.bin', 'part_3.bin')
 ID = re.compile('[0-9a-f]{64}')
 
 
@@ -26,7 +27,7 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _read(path, limit, exact=False, *, digest_only=False):
+def _read(path, limit, exact=False):
     # Never block on a FIFO or follow a link supplied as a segment.
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, 'rb') as f:
@@ -34,19 +35,6 @@ def _read(path, limit, exact=False, *, digest_only=False):
         if (not stat.S_ISREG(info.st_mode) or info.st_size > limit
                 or (exact and info.st_size != limit)):
             raise ValueError(f'{path.name} 的文件类型或大小不符合 FP2 1.01。')
-        if digest_only:
-            # Matching a complete upgrade file never needs a 125 MiB buffer.
-            digest = hashlib.sha256()
-            remaining = info.st_size
-            while remaining:
-                chunk = f.read(min(remaining, 1024*1024))
-                if not chunk:
-                    raise ValueError('读取期间文件发生变化，请重试。')
-                digest.update(chunk)
-                remaining -= len(chunk)
-            if f.read(1):
-                raise ValueError('读取期间文件发生变化，请重试。')
-            return digest.hexdigest()
         data = f.read(info.st_size + 1)
         if len(data) != info.st_size:
             raise ValueError('读取期间文件发生变化，请重试。')
@@ -58,6 +46,25 @@ def _segment(folder, key, expected=None, *, decode=False):
     if folder.is_symlink() or path.is_symlink() or not path.is_file():
         raise ValueError(f'需要包含 1002、2000 和 3004 的完整分段目录。请检查 {key}.bin。')
     raw = _read(path, SIZES[key], exact=key != '3004')
+    return raw, _validate(raw, key, expected, decode=decode)
+
+
+def _icon_parts(folder, stock):
+    # resources/3004 splits the compressed streams at the three lengths
+    # stored in words 3..5 of the verified 1.01 header.
+    sizes = (512, *struct.unpack_from('<3I', stock, 12))
+    chunks = []
+    for name, size in zip(ICON_FILES, sizes):
+        path = folder/name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f'FP2 1.01 图标分片目录需要原始文件 {name}。')
+        chunks.append(_read(path, size, exact=True))
+    if chunks[0] != stock[:512]:
+        raise ValueError('3004 图标头与 FP2 1.01 不匹配。')
+    return b''.join(chunks)
+
+
+def _validate(raw, key, expected=None, *, decode=False):
     digest = _sha(raw)
     if expected is not None and digest != expected:
         raise ValueError(f'{key}.bin 校验失败，文件已变化或损坏。')
@@ -72,7 +79,7 @@ def _segment(folder, key, expected=None, *, decode=False):
             icon_table(raw[APP_START:APP_END])
         if key == '3004' and decode:
             decode_icons(raw)
-    return raw, digest
+    return digest
 
 
 def _id(hashes):
@@ -113,13 +120,26 @@ def versions(store):
     return entries
 
 
-def verify(store, id):
+def verify(store, id, *, check_sd=False):
     if not isinstance(id, str) or not ID.fullmatch(id):
         raise ValueError('无效的固件标识。')
     root = Path(store)/id
     entry, hashes = _manifest(root)
+    if (root/NAME).exists():
+        if hashes != STOCK:
+            raise ValueError('完整固件与副本清单不符。')
+        verify_bin(root/NAME)
+        if check_sd:
+            entry['sd_exchange'] = True
+        return entry
     for key in STOCK:
-        _segment(root/'segments', key, hashes[key], decode=True)
+        raw, digest = _segment(root/'segments', key, hashes[key], decode=True)
+        if check_sd and key == '1002':
+            entry['sd_exchange'] = digest == STOCK[key]
+            if not entry['sd_exchange']:
+                from firmware import menu_text_only
+                entry['sd_exchange'] = menu_text_only(raw[APP_START:APP_END])
+        del raw
     return entry
 
 
@@ -127,41 +147,77 @@ def read_segment(root, key):
     # Recheck the exact bytes going into the guest, independently of the UI.
     # media.icon_pixels calls decode_icons on the actual 3004 bytes next.
     _, hashes = _manifest(root)
+    if (root/NAME).exists():
+        if hashes != STOCK:
+            raise ValueError('完整固件与副本清单不符。')
+        return read_region(root/NAME, key, STOCK[key])
     return _segment(root/'segments', key, hashes[key])[0]
 
 
 def install(store, source):
-    """Copy the three runnable segments. The source is never used at boot."""
+    """Keep stock upgrades intact. Only custom inputs need a segment snapshot."""
     store, source = Path(store), Path(source)
     if source.is_symlink():
         raise ValueError('请选择实际文件或目录。')
-    if source.is_dir():
+    main = None
+    complete = False
+    split_icons = source.is_dir() and any(os.path.lexists(source/name) for name in ICON_FILES)
+    if split_icons:
+        # Never silently use stock code for a partial or mixed segment set.
+        if source.name.lower() == 'segments' or any(
+                p.name.lower() == 'segments' or (p.suffix.lower() == '.bin' and p.name not in ICON_FILES)
+                for p in source.iterdir()):
+            raise ValueError('请单独选择 resources/3004 图标分片目录，不要混入其他固件分段。')
+        label = source.name
+        stock_only = True
+    elif source.is_dir():
         folder = source/'segments' if (source/'segments').is_dir() else source
         label = folder.parent.name if folder.name == 'segments' else folder.name
         stock_only = False
     else:
-        # The upgrade container isn't a Linux image. Match the exact 1.01
-        # release to its existing verified local extraction. No unpacking
-        # of unknown versions and no execution of code from the source.
-        if (source.suffix.lower() != '.bin' or not source.is_file()
-                or _read(source, BIN_SIZE, exact=True, digest_only=True) != BIN_SHA):
-            raise ValueError('仅识别原厂 FP2 1.01 升级包。自定义版本请选择分段目录。')
-        folder = DEFAULT/'segments'
+        if source.suffix.lower() != '.bin' or not source.is_file():
+            raise ValueError('请选择 FP2 1.01 升级包、1002 主程序、3004 图标分片目录或完整分段目录。')
+        size = source.stat().st_size
+        if size == APP_END - APP_START:
+            main = _read(source, APP_END - APP_START, exact=True)
+        elif size != BIN_SIZE:
+            raise ValueError('文件大小不匹配。请选择 FP2 1.01 升级包、images/1002/01_main.bin、resources/3004 或完整分段目录。')
+        else:
+            complete = True
         label = source.name
         stock_only = True
     name = ''.join(c for c in label if c.isprintable()).strip()[:80] or 'FP2 1.01'
     store.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=store, prefix='.import-') as tmp:
         package = Path(tmp)/'package'
-        output = package/'segments'
-        output.mkdir(parents=True)
-        hashes = {}
-        for key in STOCK:
-            raw, hashes[key] = _segment(folder, key, STOCK[key] if stock_only else None, decode=True)
-            file = output/(key+'.bin')
-            file.write_bytes(raw)
-            file.chmod(0o400)
-            del raw
+        if complete:
+            import_bin(source, package)
+            hashes = STOCK
+        else:
+            output = package/'segments'
+            output.mkdir(parents=True)
+            hashes = {}
+            for key in STOCK:
+                if stock_only:
+                    raw = original_segment(DEFAULT, key)
+                    hashes[key] = STOCK[key]
+                else:
+                    raw, hashes[key] = _segment(folder, key, decode=True)
+                if key == '1002' and main is not None:
+                    # Full extraction images/1002/01_main.bin is the payload of
+                    # block 1, without its MILBEAUT header. Require a stock base.
+                    view = memoryview(raw)
+                    raw = b''.join((view[:APP_START], main, view[APP_END:]))
+                    del view
+                    main = None
+                    hashes[key] = _validate(raw, key)
+                elif key == '3004' and split_icons:
+                    raw = _icon_parts(source, raw)
+                    hashes[key] = _validate(raw, key, decode=True)
+                file = output/(key+'.bin')
+                file.write_bytes(raw)
+                file.chmod(0o400)
+                del raw
         manifest = package/'manifest.json'
         manifest.write_text(json.dumps(dict(format='FP2-1.01', name=name, sha256=hashes),
                                        ensure_ascii=False), encoding='utf8')

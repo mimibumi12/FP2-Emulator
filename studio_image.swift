@@ -98,12 +98,12 @@ func chart(_ ctx: CGContext) {
 // 1002 writes CC1 in the 14-bit domain, then a 14→10-bit transfer curve.
 // Linearize sRGB once on input. Gamma output is already display encoded.
 func applyR2Y(_ ctx: CGContext, _ profile: String, _ w: Int, _ h: Int) {
-    guard let raw = Data(base64Encoded:profile), raw.count == 410 else { return }
-    let values = stride(from:0,to:410,by:2).map { Int(raw[$0]) | Int(raw[$0+1]) << 8 }
+    guard let raw = Data(base64Encoded:profile), raw.count == 410 || raw.count == 422 else { return }
+    let values = stride(from:0,to:raw.count,by:2).map { Int(raw[$0]) | Int(raw[$0+1]) << 8 }
     let x = Array(values[9..<58])
     guard x.first == 0, x.last == 16383, zip(x,x.dropFirst()).allSatisfy({$0 < $1}),
           values.prefix(9).allSatisfy({$0 <= 4095}),
-          values.dropFirst(58).allSatisfy({$0 <= 1023}) else { return }
+          values[58..<205].allSatisfy({$0 <= 1023}) else { return }
     // Measured neutral row sums 255..257. MONO writes [77,150,29]
     // to each row. Interpret the signed 12-bit words with 8 fraction bits.
     let m = values.prefix(9).map { $0 >= 2048 ? $0-4096 : $0 }
@@ -128,7 +128,31 @@ func applyR2Y(_ ctx: CGContext, _ profile: String, _ w: Int, _ h: Int) {
     let red = transfer(58), green = transfer(107), blue = transfer(156)
     let bytes = ctx.data!.assumingMemoryBound(to:UInt8.self)
     func index(_ sum: Int) -> Int { min(16383,max(0,(sum+128)>>8)) }
-    for row in ((height-h)/2)..<((height-h)/2+h) {
+    // 1002 +0x35efa0 configures the same signed Q10 row three times
+    // at full strength. Clip before mixing as in the offline developer.
+    // The CC1 columns can then be summed because its inputs are equal.
+    let rows = ((height-h)/2)..<((height-h)/2+h)
+    if values.count == 211 {
+        let f = values[205..<208].map { $0 >= 2048 ? $0-4096 : $0 }
+        let clip = Array(values[208..<211])
+        guard f.contains(where:{$0 != 0}), clip.allSatisfy({(1...16383).contains($0)}) else { return }
+        let mr = m[0]+m[1]+m[2], mg = m[3]+m[4]+m[5], mb = m[6]+m[7]+m[8]
+        let r = linear.map { min($0,clip[0])*f[0] }
+        let g = linear.map { min($0,clip[1])*f[1] }
+        let b = linear.map { min($0,clip[2])*f[2] }
+        for row in rows {
+            let start = ((height-1-row)*width+(width-w)/2)*4
+            for i in stride(from:start,to:start+w*4,by:4) {
+                let sum = r[Int(bytes[i+2])] + g[Int(bytes[i+1])] + b[Int(bytes[i])]
+                let y = min(16383,max(0,(sum+512)>>10))
+                bytes[i+2] = red[index(mr*y)]
+                bytes[i+1] = green[index(mg*y)]
+                bytes[i] = blue[index(mb*y)]
+            }
+        }
+        return
+    }
+    for row in rows {
         let start = ((height-1-row)*width+(width-w)/2)*4
         for i in stride(from:start,to:start+w*4,by:4) {
             let r = linear[Int(bytes[i+2])], g = linear[Int(bytes[i+1])], b = linear[Int(bytes[i])]

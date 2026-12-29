@@ -35,7 +35,11 @@ class FirmwareStore(unittest.TestCase):
             f.write(data)
 
     def test_bin_and_directory_match_one_snapshot(self):
-        original = install(self.store, STOCK_BIN)
+        with patch('firmware_store.DEFAULT', self.store/'missing'):
+            original = install(self.store, STOCK_BIN)
+        package = self.store/original['id']
+        self.assertFalse((package/'segments').exists())
+        self.assertTrue((package/'FP2_V101.BIN').is_file())
         self.assertFalse(original['custom'])
         self.assertEqual(original['changed'], [])
         self.assertEqual(original, install(self.store, self.src))
@@ -62,6 +66,121 @@ class FirmwareStore(unittest.TestCase):
             self.assertEqual(icon_pixels(program)[4], 13)
         self.assertNotIn(DEMO, image('1002'))
         self.assertNotIn(DEMO, (self.src/'1002.bin').read_bytes())
+
+    def test_standalone_main_matches_complete_snapshot(self):
+        program = self.src.parent/'01_main.bin'
+        program.write_bytes(parts('1002')[1])
+        original = install(self.store, STOCK_BIN)
+        self.assertEqual(install(self.store, program), original)
+        with program.open('r+b') as f:
+            f.seek(0xf493b8 - 90144)
+            f.write(DEMO)
+        custom = install(self.store, program)
+        self.assertEqual(custom['changed'], ['1002'])
+        self.edit('1002', 0xf493b8, DEMO)
+        self.assertEqual(install(self.store, self.src), custom)
+        program.write_bytes(b'edited later')
+        with patch.dict(os.environ, FP2_STUDIO_PACKAGE=str(self.store/custom['id'])):
+            for key in STOCK:
+                self.assertEqual(segment(key), (self.src/(key+'.bin')).read_bytes())
+
+    def test_standalone_main_requires_matching_layout_and_stock_base(self):
+        program = self.src.parent/'01_main.bin'
+        app = parts('1002')[1]
+        for bad in [app[:17400448], bytes([app[0]^1]) + app[1:],
+                    app[:65536] + bytes(len(app)-65536)]:
+            program.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                install(self.store, program)
+        program.write_bytes(app)
+        self.edit('1002', 0xf493b8, DEMO)
+        with patch('firmware_store.DEFAULT', self.src.parent):
+            with self.assertRaises(ValueError):
+                install(self.store, program)
+        self.assertEqual(versions(self.store), [])
+
+    def test_sd_exchange_checked_only_for_verified_custom_program(self):
+        original = install(self.store, self.src)
+        self.edit('1002', 0xf493b8, DEMO)
+        custom = install(self.store, self.src)
+        self.assertNotIn('sd_exchange', custom)
+        self.assertTrue(verify(self.store, original['id'], check_sd=True)['sd_exchange'])
+        self.assertTrue(verify(self.store, custom['id'], check_sd=True)['sd_exchange'])
+        self.edit('1002', 0x50000, DEMO)
+        code = install(self.store, self.src)
+        self.assertFalse(verify(self.store, code['id'], check_sd=True)['sd_exchange'])
+
+    def icon_folder(self):
+        # Offsets from the 1.01 full extraction's resources/3004 manifest.
+        folder = self.src.parent/'图标开发版'
+        folder.mkdir()
+        raw = (self.src/'3004.bin').read_bytes()
+        (folder/'header.bin').write_bytes(raw[:512])
+        (folder/'part_1.bin').write_bytes(raw[512:4625920])
+        (folder/'part_2.bin').write_bytes(raw[4625920:9206240])
+        (folder/'part_3.bin').write_bytes(raw[9206240:])
+        return folder
+
+    def test_icon_folder_matches_complete_snapshot(self):
+        folder = self.icon_folder()
+        self.assertEqual(install(self.store, folder), install(self.store, STOCK_BIN))
+        with (folder/'part_1.bin').open('r+b') as f:
+            f.seek(1)
+            f.write(b'\x06')
+        custom = install(self.store, folder)
+        self.assertEqual(custom['name'], folder.name)
+        self.assertEqual(custom['changed'], ['3004'])
+        self.edit('3004', 513, b'\x06')
+        self.assertEqual(custom, install(self.store, self.src))
+        (folder/'part_1.bin').write_bytes(b'edited later')
+        self.assertTrue(verify(self.store, custom['id'], check_sd=True)['sd_exchange'])
+        with patch.dict(os.environ, FP2_STUDIO_PACKAGE=str(self.store/custom['id'])):
+            self.assertEqual(icon_pixels(parts('1002')[1])[4], 13)
+
+    def test_icon_folder_requires_intact_parts_and_header(self):
+        folder = self.icon_folder()
+        for name in ('header.bin', 'part_1.bin', 'part_2.bin', 'part_3.bin'):
+            path = folder/name
+            data = path.read_bytes()
+            with self.subTest(name=name):
+                path.write_bytes(data[:-1])
+                with self.assertRaises(ValueError):
+                    install(self.store, folder)
+                path.write_bytes(data)
+        # Changing an otherwise unused header byte must still fail.
+        with (folder/'header.bin').open('r+b') as f:
+            f.seek(511)
+            f.write(b'\x01')
+        with self.assertRaises(ValueError):
+            install(self.store, folder)
+        (folder/'header.bin').write_bytes((self.src/'3004.bin').read_bytes()[:512])
+        part = folder/'part_1.bin'
+        real = part.rename(folder.parent/'real.bin')
+        with self.assertRaises(ValueError):
+            install(self.store, folder)
+        part.symlink_to(real)
+        with self.assertRaises(ValueError):
+            install(self.store, folder)
+        part.unlink()
+        part.write_bytes(bytes(real.stat().st_size))
+        with self.assertRaises(ValueError):
+            install(self.store, folder)
+        self.assertEqual(versions(self.store), [])
+
+    def test_icon_folder_rejects_mixed_sources_and_damaged_base(self):
+        folder = self.icon_folder()
+        self.edit('2000', 0, b'bad')
+        with patch('firmware_store.DEFAULT', self.src.parent):
+            with self.assertRaises(ValueError):
+                install(self.store, folder)
+        (folder/'1002.bin').touch()
+        with self.assertRaises(ValueError):
+            install(self.store, folder)
+        (folder/'segments').mkdir()
+        (folder/'1002.bin').rename(folder/'segments/1002.bin')
+        with self.assertRaises(ValueError):
+            install(self.store, folder)
+        self.assertEqual(versions(self.store), [])
 
     def test_mismatch_and_incompatible_imports_are_not_published(self):
         with self.assertRaises(ValueError):

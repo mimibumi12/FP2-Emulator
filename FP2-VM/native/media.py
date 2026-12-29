@@ -1,6 +1,8 @@
 """Build a new, temporary MBR + exFAT medium for isolated camera tests."""
 from functools import cache
 import hashlib
+import json
+import os
 import re
 import struct
 from pathlib import Path
@@ -97,12 +99,10 @@ def make_card(directory, card_root, *, internal_root=None):
 def _jpeg_template():
     # Empty EXIF directory from the built-in 1.01 program, including its
     # MakerNote layout. Do not take templates from imported firmware or photos.
-    from firmware import ROOT
-    with (ROOT/'segments/1002.bin').open('rb') as fp:
-        fp.seek(0x1023820)
-        template=fp.read(0x2dc8)
+    from firmware import ROOT, original_segment
+    template=original_segment(ROOT,'1002')[0x1023820:0x1023820+0x2dc8]
     if hashlib.sha256(template).hexdigest()!='773ddd2a1bbdc91b6f5a3de6263fefd31cbd609b037ee08fe796698877889e6b':
-        raise ValueError('内置固件的照片模板不匹配。')
+        raise ValueError('原厂固件的照片模板不匹配。')
     return template
 
 
@@ -151,7 +151,8 @@ def _guest_header(src):
 def _populate(target,card_root):
     from FATtools import Volume, disk
     from unittest.mock import patch
-    from studio_card import media_paths
+    from studio_card import media_paths,identity
+    entries=[]
     with patch.object(disk,'get_size',lambda path:Path(path).stat().st_size):
         root=Volume.vopen(str(target),'r+b')
     try:
@@ -168,9 +169,14 @@ def _populate(target,card_root):
                         handle.write(chunk)
                 finally:
                     handle.close()
+                parent.stream.seek(handle.Entry._pos)
+                pos=START*SECTOR+parent.stream.realtell()
+                entries.append((pos,file.relative_to(card_root).as_posix(),
+                                identity(os.fstat(src.fileno())),len(handle.Entry._buf)//32))
     finally:
         root.close()
         root.boot.stream.disk.close()
+    target.with_suffix('.entries').write_text(json.dumps(entries))
 
 
 if __name__=='__main__':

@@ -118,17 +118,17 @@ static unsigned scene_geometry(const uint8_t *attr, bool cine)
 
 static void scene_poll(void)
 {
-    static uint8_t last[6]={255,255,255,255};
+    static uint8_t last[8]={255,255,255,255};
     static int64_t next;
     if (ack_fd<0 || !linux_ddr || !panel_ddr) return;
     const uint8_t *ram=memory_region_get_ram_ptr(linux_ddr);
     const uint8_t *attr=(uint8_t *)memory_region_get_ram_ptr(panel_ddr)+0xd00c00;
-    // Measured 1.01 input handlers for live view, COLOR, QS and MODE.
+    // Measured 1.01 input handlers for live view, COLOR, QS, MODE and touch focus.
     // Playback, menus, scanner and unknown pages get no picture underneath.
     uint64_t ui=ldq_le_p(ram+0x174f5168);
     bool live=ui==0x4d355e400ULL;
     bool preview=live || ui==0x4d3484dc0ULL || ui==0x4d347da10ULL ||
-                 ui==0x4d35515d0ULL;
+                 ui==0x4d35515d0ULL || ui==0x4d349f940ULL;
     // During PLAY -> live the SG stops briefly twice while the panel
     // keeps scanning. Retain its last input until the next sensor frame.
     // Capture still requires an active SG.
@@ -139,8 +139,12 @@ static void scene_poll(void)
     // +0x3160 can change independently when browsing the other volume.
     uint32_t storage=ldl_le_p(attr+0x3308);
     unsigned step=preview && sensor_sync[0].active ? scene_geometry(attr,cine) : scene_step;
-    uint8_t state[6]={mode<=12 ? mode : 0, live && sensor_sync[0].active, storage<=2 ? storage : 1, play};
+    uint8_t state[8]={mode<=12 ? mode : 0, live && sensor_sync[0].active, storage<=2 ? storage : 1, play};
     if (live && !cine) stw_le_p(state+4,step);
+    // Stock SYSTEM > File Name/Number: independent STILL and CINE
+    // settings. Publish with the active drive, never write guest counters.
+    state[6]=ldl_le_p(attr+0x3404)==1;
+    state[7]=ldl_le_p(attr+0x3560)==1;
     // The UI switches before DISP replaces the last decoded NV12 pair.
     // Continue to scan that pair until the sensor starts or the slot changes.
     unsigned slot=(disp[0x4260/4]>>8)&3;
@@ -149,7 +153,7 @@ static void scene_poll(void)
                 addr[0]==last_y && addr[8]==last_c;
     if (playing!=(play || retain) && playback_loaded) scene_changed=true;
     playing=play || retain;
-    if (memcmp(last,state,sizeof(last)) && settings_valid(attr) &&
+    if (settings_ready && memcmp(last,state,sizeof(last)) && settings_valid(attr) &&
         g_file_set_contents("scene.state",(const char *)state,sizeof(state),NULL))
         memcpy(last,state,sizeof(last));
     if (scene_loaded && visible!=scene_visible)

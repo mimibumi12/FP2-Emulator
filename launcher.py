@@ -1,4 +1,5 @@
 """Own one private loopback viewer and stop both QEMU processes on window exit."""
+import os
 import signal
 import sys
 import threading
@@ -8,7 +9,15 @@ from bridge import build_server
 
 def main():
     profile = Path.home()/'Library'/'Application Support'/'FP2 Studio'/'1002'
+    from firmware_bin import ORIGINAL, NAME, verify_bin
+    os.environ['FP2_STUDIO_BIN'] = '1'
     server = build_server(profile,chart=True)
+    try:
+        verify_bin(ORIGINAL/NAME)
+    except (OSError, ValueError):
+        server.session.firmware = None
+        if (ORIGINAL/NAME).exists():
+            server.session.warning = '本机固件校验失败，请重新选择 FP2_V101.BIN。'
     shutdown = threading.Event()
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, lambda *args: shutdown.set())
@@ -18,10 +27,16 @@ def main():
             for line in sys.stdin.buffer:
                 try:
                     # The Mac chooser is the sole writer to this private pipe.
-                    path = Path(json.loads(line)['import'])
+                    command = json.loads(line)
+                    setup = 'setup' in command
+                    path = Path(command['setup' if setup else 'import'])
                     if not path.is_absolute():
                         raise ValueError('请选择本地固件。')
-                    result = {'item': server.session.import_firmware(path)}
+                    if setup:
+                        server.session.setup_firmware(path)
+                        result = {'ready': True}
+                    else:
+                        result = {'item': server.session.import_firmware(path)}
                 except ValueError as exc:
                     result = {'error':str(exc)}
                 except (OSError, KeyError, TypeError):
@@ -42,4 +57,19 @@ def main():
         server.server_close()
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:2] == ['--prepare']:
+        from firmware_bin import ORIGINAL, NAME, import_bin, verify_bin
+        try:
+            if len(sys.argv) == 2:
+                verify_bin(ORIGINAL/NAME)
+            else:
+                import_bin(Path(sys.argv[2]), ORIGINAL)
+        except ValueError as exc:
+            print(str(exc))
+            sys.exit(1)
+        except OSError:
+            print('请检查固件读取权限和本机剩余空间。')
+            sys.exit(1)
+        print('OK')
+    else:
+        main()

@@ -4,32 +4,50 @@ static FP2Bank *r2y_bank;
 static qemu_irq r2y_lines[2];
 static const unsigned r2y_status[]={12,0x8014,0x9044,0x9314};
 static unsigned r2y_events;
-// Stock 1002 live view uses pipe 1 (base 0x16380000). Sample only the
-// observed 14-bit CC1 and RGB gamma configuration. Publish a complete
-// little-endian snapshot, never a COLOR index or a firmware RAM dump.
+// Stock 1002 live view uses pipe 1 (base 0x16380000). Publish the
+// active hardware parameters together, without using a COLOR menu index.
 static void r2y_profile(const uint8_t *r)
 {
     static const unsigned table[]={0x2400,0x2680,0x2880,0x2a80};
-    static uint8_t saved[18+4*98];
-    static bool active;
+    enum { BASE_BYTES=18+4*98, CC0_BYTES=6+6 };
+    static uint8_t saved[BASE_BYTES+CC0_BYTES];
+    static size_t saved_len;
+    size_t len=BASE_BYTES;
     uint8_t frame[sizeof(saved)];
+    // +0x35efa0 -> +0xbada0 writes a shared Q10 row and three
+    // full-scale strengths for MONO. The color path has zero strengths,
+    // even though +0xa0 still holds three copies of [0,1024,0].
+    bool mono=ldl_le_p(r+0xc0)==0x04000400 && ldl_le_p(r+0xc4)==1024;
     // +0xc2d30 CC1, +0xc1ac0 gamma control. Each upper/lower output
     // clamp pair is the full [0,16383] range in this configuration.
-    if (ldl_le_p(r+0x2180)!=1 || ldl_le_p(r+0x2220)!=0xd1 ||
+    if (ldl_le_p(r+0x80)!=0 ||
+        (mono ? (memcmp(r+0xa0,r+0xa6,6) || memcmp(r+0xa0,r+0xac,6))
+              : (ldl_le_p(r+0xc0) || ldl_le_p(r+0xc4))) ||
+        ldl_le_p(r+0x2180)!=1 || ldl_le_p(r+0x2220)!=0xd1 ||
         ldl_le_p(r+0x21c0)!=0x3fff || ldl_le_p(r+0x21c4)!=0x3fff ||
         ldl_le_p(r+0x21c8)!=0x3fff) {
-        if (active) unlink("r2y.profile");
-        active=false;
+        if (saved_len) unlink("r2y.profile");
+        saved_len=0;
         return;
     }
     memcpy(frame,r+0x21a0,18); // 9 signed 12-bit coefficients
     // +0xc1b70, +0xc1e10, +0xc21a0, +0xc2530: 49 knots each.
     for (unsigned i=0;i<ARRAY_SIZE(table);i++)
         memcpy(frame+18+i*98,r+table[i],98);
-    if (active && !memcmp(saved,frame,sizeof(frame))) return;
-    if (g_file_set_contents("r2y.profile",(const char *)frame,sizeof(frame),NULL)) {
-        memcpy(saved,frame,sizeof(frame));
-        active=true;
+    if (mono) {
+        memcpy(frame+len,r+0xa0,6);
+        // +0x35ef50 -> +0xbacc0. Only these three upper bounds are
+        // initialized by the wrapper, and only 14-bit values are modeled.
+        for (unsigned i=0;i<3;i++) {
+            uint32_t clip=ldl_le_p(r+0x60+i*4);
+            stw_le_p(frame+len+6+i*2,clip<=16383 ? clip : 0);
+        }
+        len+=CC0_BYTES;
+    }
+    if (saved_len==len && !memcmp(saved,frame,len)) return;
+    if (g_file_set_contents("r2y.profile",(const char *)frame,len,NULL)) {
+        memcpy(saved,frame,len);
+        saved_len=len;
     }
 }
 

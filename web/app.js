@@ -348,6 +348,7 @@ function fullTarget(e){
  return e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom
 }
 function startShutter(e){
+ if(state==='setup')return toast('请先点击右上角「选择固件」')
  press.mode='shutter'
  if(state!=='running'||transition){toast('请等待相机启动');return}
  media.exit()
@@ -417,12 +418,33 @@ function pointing(x,y){
  }
  return best?.name||''
 }
+// Use the rendered plane (including tilt, perspective and LCD zoom), not
+// the larger mechanical hit volume that includes the folding bezel.
+function panelPoint(e){
+ if(state!=='running'||transition||!lcd.visible||lcd.material!==screenMat||media.reviewing())return
+ pointer.set(e.clientX/width*2-1,1-e.clientY/height*2,0)
+ ray.setFromCamera(pointer,camera)
+ const uv=ray.intersectObject(lcd,false)[0]?.uv
+ if(uv)return [clamp(Math.floor(uv.x*1024),0,1023),clamp(Math.floor((1-uv.y)*682),0,681)]
+}
+let panelQueue=Promise.resolve()
+function contact(x=65535,y=65535){
+ const data=new Uint8Array([x,x>>8,y,y>>8])
+ panelQueue=panelQueue.then(()=>post('touch',data)).catch(e=>toast(e.message))
+}
+function lift(){
+ if(press?.mode!=='touch')return
+ cancelAnimationFrame(press.move)
+ if(press.next)contact(...press.next)
+ contact()
+ press.mode='lifted'
+}
 function clearHover(){
  tip.style.opacity=0;hover='';canvas.style.cursor='grab'
 }
 function hint(e){
  const n=pointing(e.clientX,e.clientY)
- if(!n || n==='LCD'){clearHover();if(n==='LCD')canvas.style.cursor=pose==='lcd'?'zoom-out':'ns-resize';return}
+ if(!n || n==='LCD'){clearHover();if(n==='LCD')canvas.style.cursor=panelPoint(e)?'pointer':pose==='lcd'?'zoom-out':'ns-resize';return}
  canvas.style.cursor='pointer'
  tip.textContent=labels[n]
  tip.style.left=clamp(e.clientX+18,10,width-tip.offsetWidth-12)+'px'
@@ -432,7 +454,7 @@ function hint(e){
 let queue=Promise.resolve(),sending=false,pending=''
 async function post(path,body=''){
  const response=await fetch('/api/'+path,{method:'POST',body,headers:{'Content-Type':'text/plain'},
-  signal:AbortSignal.timeout(path==='key'?1800:20000)})
+  signal:AbortSignal.timeout(path==='key'||path==='touch'?1800:20000)})
  if(response.status===429)throw new Error('按键过快，请稍后再试')
  if(!response.ok&&path==='firmware'){
   const data=await response.json().catch(()=>null)
@@ -442,6 +464,7 @@ async function post(path,body=''){
  return response
 }
 function transmit(code){
+ if(state==='setup')return toast('请先点击右上角「选择固件」')
  if(!['running','starting'].includes(state)||transition){toast('请先打开电源');return}
  if(pending.length>=24){toast('按键过快，请稍后再试');return}
  powerDisplay.reveal()
@@ -472,9 +495,12 @@ function transmit(code){
 }
 function indicate(s){
  if(s==='error')powerDisplay.finish()
- if(!state&&s==='starting')powerDisplay.start('on')
+ if((!state||state==='setup')&&s==='starting')powerDisplay.start('on')
+ if(s==='setup'||state==='setup'){
+  for(const id of ['power','restart','sceneInput','readImage','card'])$('#'+id).disabled=s==='setup'
+ }
  state=s;document.body.dataset.state=s
- $('#state').textContent=({starting:'正在启动',running:'运行中',stopped:'已关机',error:'连接异常'})[s]||'等待连接'
+ $('#state').textContent=({setup:'未加载固件',starting:'正在启动',running:'运行中',stopped:'已关机',error:'连接异常'})[s]||'等待连接'
  $('#power').title=s==='stopped'||s==='error'?'开机':'关机'
  dirty=true
 }
@@ -482,6 +508,7 @@ function resetScreen(){
  lastFrame=-1;lcd.visible=false;dirty=true
 }
 async function power(force,id){
+ if(state==='setup')return toast('请先点击右上角「选择固件」')
  if(force){
   const reason=restartBlock()
   if(reason){
@@ -492,13 +519,14 @@ async function power(force,id){
  if(transition)return
  const path=id?'firmware':force||state==='error'?'restart':state==='stopped'?'start':'stop'
  const wasLive=lastFrame!==-1
+ lift()
  media.reset();endShutter()
  transition=true;revision++;pending=''
  clearTimeout(pollTimer);pollRequest?.abort()
  resetScreen();indicate(path==='stop'?'stopped':'starting')
  powerDisplay.start(path==='stop'?(wasLive?'off':'dark'):'on')
  try{
-   await queue
+   await Promise.all([queue,panelQueue])
    const r=await post(path,id)
    if(path==='restart'||id)deliveredCine=false
    cine=deliveredCine
@@ -514,6 +542,7 @@ async function power(force,id){
  finally{transition=false;poll()}
 }
 function action(n){
+ if(state==='setup')return toast('请先点击右上角「选择固件」')
  if(!n)return
  mechanical(n)
  if(n==='POWER'){sound('switch');return power(false)}
@@ -576,7 +605,7 @@ async function poll(){
   clearTimeout(timeout)
   pollRequest=null
   if(!transition&&!document.hidden){
-   const idle=state==='stopped'||state==='error'
+   const idle=state==='setup'||state==='stopped'||state==='error'
    const delay=ticket!==revision||changed?0:misses?350:idle?1000:Math.max(0,40-(performance.now()-start))
    pollTimer=setTimeout(poll,delay)
   }
@@ -634,6 +663,13 @@ canvas.addEventListener('pointerdown',e=>{
  const hit=pose==='lcd'?'LCD':pointing(e.clientX,e.clientY)
  const d=keyName(hit)?.startsWith('DIAL_')?keyName(hit):''
  press={hit,x:e.clientX,y:e.clientY,ox:ty,oy:tp,mode:'click',id:e.pointerId,d}
+ const xy=hit==='LCD'&&panelPoint(e)
+ if(xy){
+  press.mode='touch'
+  canvas.setPointerCapture(e.pointerId)
+  contact(...xy)
+  return
+ }
  if(hit==='LCD'&&pose!=='lcd'){
   press.start=tilt
   // Project the lower edge travel once, so changing the tilt cannot
@@ -674,6 +710,17 @@ canvas.addEventListener('pointerdown',e=>{
 canvas.addEventListener('pointermove',e=>{
  if(!press){hint(e);return}
  if(e.pointerId!==press.id)return
+ if(press.mode==='touch'){
+  const xy=panelPoint(e)
+  if(!xy)return lift()
+  // Keep the latest drag sample per animation frame, never drop down/up.
+  press.next=xy
+  if(!press.move)press.move=requestAnimationFrame(()=>{
+   contact(...press.next)
+   press.next=null;press.move=0
+  })
+  return
+ }
  const dx=e.clientX-press.x,dy=e.clientY-press.y
  if(pose==='lcd')return
  if(press.mode==='shutter'){
@@ -713,6 +760,7 @@ canvas.addEventListener('pointermove',e=>{
 })
 function release(e){
  if(!press||press.id!==e.pointerId)return
+ lift()
  const p=press
  if(p.mode==='dial'&&e.type==='pointerup')dragDial(e)
  const commit=p.armed&&e.type==='pointerup'&&!fullPress.hidden&&fullTarget(e)
@@ -733,6 +781,7 @@ for(const ev of ['pointerup','pointercancel','lostpointercapture'])canvas.addEve
 canvas.addEventListener('pointerleave',clearHover)
 canvas.addEventListener('dblclick',e=>{
  const hit=pointing(e.clientX,e.clientY)
+ if(hit==='LCD'&&panelPoint(e))return
  if(hit==='LCD'||pose==='lcd')toggleLCD()
  else if(!hit)changeView('rear')
 })
@@ -775,7 +824,7 @@ $('#minus').onclick=()=>zoomBy(1/1.15)
 $('#fit').onclick=()=>changeView(pose==='free'?'rear':pose)
 document.querySelectorAll('[data-view]').forEach(el=>el.onclick=()=>changeView(el.dataset.view==='lcd'&&pose==='lcd'?'rear':el.dataset.view))
 window.addEventListener('resize',resize)
-window.addEventListener('blur',()=>{press=null;hold='';endShutter();clearHover();dirty=true})
+window.addEventListener('blur',()=>{lift();press=null;hold='';endShutter();clearHover();dirty=true})
 resize()
 requestAnimationFrame(tick)
 poll()

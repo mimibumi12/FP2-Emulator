@@ -44,7 +44,7 @@ class DualMedia(unittest.TestCase):
         self.assertEqual(card.state()['storage'],'sd')
         sd=card.photo()
         self.assertFalse(card.select('internal')['items'])
-        internal=card.photo()
+        internal=card.photo(reset=True)
         self.assertEqual('Internal/'+sd['id'],internal['id'])
         # Distinguish the content without depending on a specific encoder.
         with card.file(internal['id']).open('ab') as f:

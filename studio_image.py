@@ -16,9 +16,14 @@ MODES = dict(enumerate(('标准', '浓郁', '沉静', '粉末蓝', '暖金色', 
 
 def _valid_profile(data):
     # 9 packed signed words, then shared X and three independent Y curves.
-    if not isinstance(data, bytes) or len(data)!=410:
+    if not isinstance(data, bytes) or len(data) not in (410,422):
         return False
-    words=struct.unpack('<205H',data)
+    if len(data)==422:
+        # Full-strength CC0 with three identical rows, then RGB clip limits.
+        extra=struct.unpack_from('<6H',data,410)
+        if not (0<max(extra[:3])<=4095 and all(0<c<=16383 for c in extra[3:])):
+            return False
+    words=struct.unpack_from('<205H',data)
     x=words[9:58]
     return (max(words[:9])<=0xfff and x[0]==0 and x[-1]==16383 and
             all(a<b for a,b in zip(x,x[1:])) and max(words[58:])<=1023)

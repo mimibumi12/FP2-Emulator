@@ -279,6 +279,12 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
                 from media import make_card
                 make_card(temp,live.card_root,
                           internal_root=live.card_root.with_name('Internal') if live.card_root else None)
+                if ssd_root:=getattr(live,'ssd_root',None):
+                    from media import _populate
+                    _populate(make_image(temp,filename='ssd.img',end=0x8000000),ssd_root)
+                    env['FP2_SSD']='1'
+                    cmd+=['-drive','if=none,id=ssd,file=ssd.img,format=raw,snapshot=on',
+                          '-device','usb-storage,drive=ssd,removable=off']
                 env['FP2_CARD']='1'
                 cmd+=['-drive','if=none,id=sdcard,file=sd.img,format=raw,snapshot=on']
             if 'MMC' not in flags:

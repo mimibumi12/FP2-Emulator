@@ -16,9 +16,12 @@ static bool settings_valid(const uint8_t *p)
     return language>=1 && language<=16;
 }
 
+// The first viewfinder scan may precede the first settings tick.
+// A profile-less Studio session uses firmware defaults once checked.
+static bool settings_ready;
 static void settings_tick(void)
 {
-    static bool attached, disabled;
+    static bool disabled;
     static uint8_t saved[FP2_ATTR_SIZE], pending[FP2_ATTR_SIZE];
     static bool have_pending;
     if (disabled || !panel_ddr || !linux_ddr) return;
@@ -26,11 +29,11 @@ static void settings_tick(void)
     if (ldq_le_p(control+0x174f43b8)!=0x400d00c00ULL) return;
     uint8_t *attr=(uint8_t *)memory_region_get_ram_ptr(panel_ddr)+0xd00c00;
     if (!settings_valid(attr)) return;
-    if (!attached) {
+    if (!settings_ready) {
         // Only Studio sessions explicitly staging an input file opt in.
         int fd=open("settings.in",O_RDONLY|O_NOFOLLOW);
         if (fd<0) {
-            disabled=true;
+            settings_ready=disabled=true;
             return;
         }
         ssize_t n=read(fd,saved,sizeof(saved));
@@ -41,7 +44,7 @@ static void settings_tick(void)
         } else {
             memcpy(saved,attr,sizeof(saved));
         }
-        attached=true;
+        settings_ready=true;
         return;
     }
     // A vCPU can continue updating attributes while the I/O thread is

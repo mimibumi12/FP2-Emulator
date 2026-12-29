@@ -35,6 +35,27 @@ class MovieCover(unittest.TestCase):
         self.assertEqual(struct.unpack_from('>QQ',result,result.index(b'co64')+12),
                          (offset,offset+987654))
 
+    def test_standby_publishes_finished_recording(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(Session(Path(tmp))) as vm:
+            vm.start()
+            wait(vm,'cold boot',live,45)
+            worker=vm.worker
+            sd=vm.screen.with_name('sd.img')
+            before=sd.stat().st_ino
+            # Shutting down a live recording finalizes it before standby.
+            vm.card.begin()
+            time.sleep(.5)
+            self.assertEqual(vm.control('stop')['state'],'stopped')
+            self.assertTrue(vm.card.state()['items'][0]['video'])
+            vm.control('start')
+            wait(vm,'wake',live)
+            press(vm,'p')
+            def movie(info,pixels):
+                center=340*4096+512*4
+                return info['playback'] and sd.stat().st_ino!=before and pixels[center:center+3]==bytes([255]*3)
+            wait(vm,'new MOV after standby',movie)
+            self.assertIs(vm.worker,worker)
+
     def test_recorded_cover_and_exit(self):
         with tempfile.TemporaryDirectory(prefix='fp2-movie-') as tmp:
             with closing(Session(Path(tmp))) as vm:

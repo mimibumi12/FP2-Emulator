@@ -22,6 +22,9 @@ header>*,footer>*{pointer-events:auto}
 .tools button:hover,.scale button:hover,#dismiss:hover,#closeFirmware:hover:enabled,#guide:hover{background:#1416190b}
 #firmware{width:auto;padding:0 11px;font-size:13px;gap:6px;border-radius:14px}
 #firmware svg{width:18px;height:18px}
+[data-state=setup] #firmware{color:white;background:#222426;padding:0 15px}
+[data-state=setup] #firmware:hover:enabled{background:#393c3f}
+.tools button:disabled{opacity:.38;cursor:default;transform:none}
 #power:hover{color:#bf311e}[data-state=stopped] #power{background:#202326;color:white}
 .divider{width:1px;height:19px;background:var(--line);margin:0 8px}
 #stage{position:absolute;inset:0;overflow:hidden}

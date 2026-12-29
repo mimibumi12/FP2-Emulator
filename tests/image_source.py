@@ -82,6 +82,21 @@ class Scene(unittest.TestCase):
         self.assertEqual(sample(lcd,275,341),(90,26,242))
         self.assertEqual(sample(lcd,775,341),(0,127,255))
 
+    def test_r2y_cc0_and_clip(self):
+        # A full-strength shared CC0 row before the synthetic CC1. The red
+        # filter from 1002 includes a signed term. A tighter red ceiling
+        # makes the white-balance clip order visible on the same fixture.
+        def profile(ceiling):
+            return registers()+struct.pack('<6H',1802,(-1060)&4095,281,ceiling,8837,16383)
+        bright=scene.prepare(fixture(),profile(16383),preview=True)
+        dim=scene.prepare(fixture(),profile(4096),preview=True)
+        self.assertEqual(sample(bright,275,341),(0,127,73))
+        self.assertEqual(sample(dim,275,341),(0,89,166))
+        self.assertEqual(sample(bright,775,341),(0,0,255))
+        for bad in (profile(0),profile(16384),profile(1024)[:-1],
+                    registers()+bytes(12),registers()+b'\xff'*12):
+            self.assertFalse(scene._valid_profile(bad))
+
     def test_r2y_requires_valid_registers(self):
         valid=registers()
         raw=scene.prepare(fixture(),preview=True)

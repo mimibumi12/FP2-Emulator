@@ -21,6 +21,7 @@ cat > "$app/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 mkdir -p .checks/Studio.iconset FP2-VM/native/.build
+cc -O3 -Wall -Wextra -dynamiclib FP2-VM/native/firmware_bin.c -o FP2-VM/native/.build/fp2-bin.dylib
 swiftc -O qr_image.swift -o FP2-VM/native/.build/qr-image
 swiftc -O studio_image.swift -o FP2-VM/native/.build/studio-image
 if [ ! -s "$app/Resources/Studio.icns" ] || [ Icon.swift -nt "$app/Resources/Studio.icns" ]; then

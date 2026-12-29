@@ -12,7 +12,7 @@ async function request(path,body){
 export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready}){
  const recording=$('#recording'),panel=$('#review'),transport=$('.transport'),scrub=$('#scrub')
  const picker=$('#qrFile'),read=$('#readImage')
- let medium="SD 卡"
+ let medium="SD 卡",sdExchange=null
  let items=[],position=0,video=null,texture=null,material=null,show=false,busy=false
  let recordingStart=0,timer=0,generation=0,displayTicket=0,selection=null,scan=false,uploading=false
  function setRecording(active,elapsed=0){
@@ -138,6 +138,17 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
  }
  const scene=$('#scenePanel'),library=$('#storagePanel'),file=$('#sceneFile')
  const note=$('#sceneNote'),hint=note.textContent
+ const audioTest=$('#audioTest')
+ audioTest.onchange=async()=>{
+  audioTest.disabled=true
+  try{
+   const info=await request('audio-test',audioTest.checked?'1':'0')
+   audioTest.checked=info.audioTest
+  }catch(e){
+   audioTest.checked=!audioTest.checked
+   note.textContent=e.message
+  }finally{audioTest.disabled=false}
+ }
  for(const dialog of [scene,library]){
   dialog.querySelector('.title button').onclick=()=>dialog.close()
   dialog.onclick=e=>{
@@ -149,6 +160,11 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
  function update(info){
   $('#freshPlayback').hidden=!(info.newPhotos&&info.playback&&info.state==='running')
   if(!info.source)return
+  if(!audioTest.disabled)audioTest.checked=!!info.audioTest
+  if(sdExchange!==info.sdExchange){
+   sdExchange=info.sdExchange
+   $('#sdHint').textContent=sdExchange?'按播放键自动更新 SD 卡。':'当前固件需重启载入 SD 卡新文件。'
+  }
   medium=info.storage==='internal'?'内置存储':'SD 卡'
   $('#card span').textContent=info.storage==='usb'?'USB':info.storage==='internal'?'内置':'SD'
   $('#card').title=info.storage==='usb'?'未模拟 USB 存储设备':'虚拟存储 · '+medium

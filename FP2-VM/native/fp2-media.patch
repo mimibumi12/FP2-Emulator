@@ -1,0 +1,24 @@
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -1153,5 +1153,21 @@
+     addr += sd_part_offset(sd);
+     if (!sd->blk || blk_pwrite(sd->blk, addr, len, sd->data, 0) < 0) {
+         fprintf(stderr, "sd_blk_write: write error on host side\n");
++    } else if (len == 512 && getenv("FP2_CARD") && !buffer_is_zero(sd->data, len) &&
++               (!sd_is_emmc(sd) || addr < 0x7d60000ULL * 512)) {
++        /* Observe successful writes to the disposable Studio media only.
++         * Snapshot overlays remain enabled. Never write a host original. */
++        const char *name = sd_is_emmc(sd) ? "internal.writes" : "sd.writes";
++        int fd = open(name, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
++        if (fd >= 0) {
++            uint8_t record[520];
++            stq_le_p(record, addr);
++            memcpy(record + 8, sd->data, 512);
++            if (lseek(fd, 0, SEEK_END) < 24 * MiB &&
++                write(fd, record, sizeof(record)) != sizeof(record)) {
++                error_report("Studio media journal unavailable");
++            }
++            close(fd);
++        }
+     }
+ }

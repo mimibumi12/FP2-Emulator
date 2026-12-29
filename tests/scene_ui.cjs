@@ -13,13 +13,16 @@ async function test(){
  const app=process.argv[3]?resolve(process.argv[3],'Contents'):null
  const runtime=app?join(app,'Resources/Runtime'):root
  const exec=app?join(app,'MacOS/studio-python'):py
+ execFileSync(exec,[join(runtime,'launcher.py'),'--prepare',resolve(__dirname,'../原厂资料/FP2_V101.BIN')],
+  {cwd:runtime,env:{...process.env,HOME:home}})
  const p=spawn(exec,['-Bu',join(runtime,'launcher.py')],{cwd:runtime,env:{...process.env,HOME:home}})
  p.stderr.pipe(process.stderr)
  try{
   const port=(await once(p.stdout,'data'))[0].toString().match(/FP2_PORT=(\d+)/)[1]
   const page=await browser.newPage({viewport:{width:1280,height:820}})
-  const errors=[],keys=[]
+  const errors=[],keys=[],touches=[]
   page.on('pageerror',e=>errors.push(e.message))
+  page.on('request',r=>{if(r.url().endsWith('/api/touch'))touches.push(r)})
   page.on('request',r=>{if(r.url().endsWith('/api/key'))keys.push(r.postData())})
   await page.route('**/app.js',async route=>{
    const response=await route.fetch()
@@ -70,6 +73,12 @@ async function test(){
   await shot('storage')
   await page.click('#previewFiles')
   await page.waitForFunction(()=>!stock())
+  await page.mouse.click(...await page.evaluate(()=>pos('LCD')))
+  // Tapping the local preview dismisses it without touching the guest.
+  await page.waitForFunction(()=>stock()&&document.querySelector('#review').hidden)
+  await page.click('#card')
+  await page.click('#previewFiles')
+  await page.waitForFunction(()=>!stock())
   await page.mouse.click(...await page.evaluate(()=>pos('PLAY')))
   await page.waitForFunction(()=>stock()&&document.querySelector('#review').hidden)
   assert.equal(await page.evaluate(()=>stock()&&document.querySelector('#review').hidden),true)
@@ -106,6 +115,7 @@ async function test(){
   await page.waitForTimeout(400)
   await shot('menu')
   assert.deepEqual(errors,[])
+  assert.deepEqual(touches,[],'local preview must not send contacts to the camera')
   console.log('WebKit + QEMU · chart, invalid and valid upload, shutter, local preview, PLAY, remount, DISPLAY, stock PLAY tab',keys)
  } finally {
   p.stdin.end()

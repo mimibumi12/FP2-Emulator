@@ -8,9 +8,9 @@
 <body>
 <main id="studio">
  <header><div class="brand">SIGMA <b>FP2</b></div>
- <div class="status"><i></i><span id="state" aria-live="polite">载入机身</span><small id="version">FW 1.01</small></div>
+ <div class="status"><i></i><span id="state" aria-live="polite">载入机身</span><small id="version"></small></div>
  <div class="tools">
- <button id="firmware" title="固件管理" aria-label="固件管理" aria-haspopup="dialog" aria-controls="firmwarePanel"><i data-ico="chip"></i><span>固件</span></button>
+ <button id="firmware" disabled title="固件管理" aria-label="固件管理" aria-haspopup="dialog" aria-controls="firmwarePanel"><i data-ico="chip"></i><span>固件</span></button>
  <button id="sceneInput" title="取景画面" aria-label="取景画面" aria-haspopup="dialog" aria-controls="scenePanel"><i data-ico="picture"></i><span>画面</span></button>
  <button id="readImage" title="导入设置二维码图片" aria-label="导入设置二维码图片"><i data-ico="scan"></i><span>选择图片</span></button>
  <input hidden type="file" id="qrFile" accept="image/png,image/jpeg,image/heic,image/heif">
@@ -40,7 +40,7 @@
     <button data-view="top"><i data-ico="top"></i>顶部</button>
     <button data-view="front"><i data-ico="front"></i>正面</button>
     <span class="divider"></span>
-    <button data-view="lcd" title="双击屏幕切换"><i data-ico="zoom"></i>屏幕</button>
+    <button data-view="lcd" title="放大屏幕或返回机身"><i data-ico="zoom"></i>屏幕</button>
    </div>
    <div class="scale"><button id="minus" aria-label="缩小" data-ico="minus"></button><button id="fit" title="复位视角">100%</button><button id="plus" aria-label="放大" data-ico="plus"></button></div>
  </footer>
@@ -78,7 +78,9 @@
  </div>
  <input hidden type="file" id="sceneFile" accept="image/png,image/jpeg,image/heic,image/heif">
  <p id="sceneNote" role="status">PNG、JPEG、HEIC，最多 32 MB。图片只在本次会话使用。</p>
- <small>按 COLOR 切换模式。模拟器读取固件的色彩矩阵和曲线，输入图片可能过饱和，无法用于真机校色。</small>
+ <small>按 COLOR 切换模式。黑白滤镜读取固件的通道权重。图片可能过饱和，无法用于真机校色。</small>
+ <p><label><input type="checkbox" id="audioTest"> 立体声电平测试</label></p>
+ <small>切到 CINE，按 DISPLAY 切换到电平表。模拟 1 kHz 双声道测试信号，录像仍无声。</small>
  </dialog>
  <dialog id="storagePanel" class="mediaPanel" aria-labelledby="storageTitle">
  <div class="title"><span id="storageTitle">虚拟存储</span><button aria-label="关闭" data-ico="close" autofocus></button></div>
@@ -87,13 +89,13 @@
   <button id="storageFolder"><i data-ico="folder"></i>在访达中打开</button>
   <button id="previewFiles"><i data-ico="picture"></i>本机预览</button>
  </div>
- <p>拍摄位置跟随相机的 SYSTEM → 记录存储。SD 卡和内部存储独立保存，机内删除或格式化只影响当前虚拟镜像。</p>
+ <p>拍摄位置跟随相机的 SYSTEM → 记录存储。SD 卡和内部存储独立保存，机内删除和格式化会在重启后保留，电脑上的原件不变。</p>
  <button id="remount">重新载入并进入原厂回放</button>
- <small>原厂 1.01 按播放键自动更新 SD 卡。内置存储需重启载入。机内仅显示视频封面，播放录像请用本机预览。</small>
+ <small><span id="sdHint"></span>内置存储需重启载入。机内仅显示视频封面，播放录像请用本机预览。</small>
  </dialog>
  <dialog id="firmwarePanel" aria-labelledby="firmwareTitle">
  <div class="title"><span id="firmwareTitle">固件管理</span><button id="closeFirmware" aria-label="关闭" data-ico="close" autofocus></button></div>
- <p>用 FP2 1.01 原厂 .BIN 创建同版副本，或导入已提取的 segments 文件夹。自定义固件仅供实验，请确认来源可信。</p>
+ <p>可直接加载原厂完整固件 FP2_V101.BIN。自定义副本可选 segments 目录、主程序 images/1002/01_main.bin 或图标目录 resources/3004。仅支持 FP2 1.01。</p>
  <div id="firmwareList" role="radiogroup" aria-label="本机固件"></div>
  <p id="firmwareNotice" role="status"></p>
  <div class="firmwareActions">
@@ -109,7 +111,7 @@
  <p>按播放键进入机内回放。DISPLAY 切换信息，前拨轮切换缩略图或放大，MENU 打开 PLAY 菜单。内置存储的新文件需重启载入。</p>
  <p>点右上角扫码图标选择设置码，再进入 SYSTEM → 管理设置 → 读取设置，由相机识别。</p>
  <p>拖动机身旋转，滚轮缩放。按住拨轮沿圆周转动，或在拨轮上滚动，可翻页或移动选项。</p>
- <p>在机背屏幕上向上拖动展开，向下拖动合拢。也可以用底栏滑块调节角度。双击屏幕放大，再次双击返回。</p>
+ <p>轻触或拖动画面移动对焦框，回放照片时左右滑动翻页。拖动屏幕外框翻屏，点底栏「屏幕」放大，或双击外框切换。</p>
  <p id="locale">简体中文　从初始菜单使用后拨轮，向左一次、向下两次、确认两次，再向上、向右、确认。</p>
  <small>使用模拟画面，曝光与色彩不代表真机。设置自动保存到本机。电源键待机，再次开机回到原画面。</small>
  </dialog>
