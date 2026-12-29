@@ -1,0 +1,13 @@
+--- a/target/rx/translate.c
++++ b/target/rx/translate.c
+@@ -1133,5 +1133,10 @@
+ static bool trans_ABS_rr(DisasContext *ctx, arg_ABS_rr *a)
+ {
+     rx_gen_op_rr(tcg_gen_abs_i32, a->rd, a->rs);
++    /* RXv1 ABS updates Z/S/O and preserves C. Only INT_MIN yields
++     * a negative result, so its sign bit also represents overflow. */
++    tcg_gen_mov_i32(cpu_psw_z, cpu_regs[a->rd]);
++    tcg_gen_mov_i32(cpu_psw_s, cpu_regs[a->rd]);
++    tcg_gen_mov_i32(cpu_psw_o, cpu_regs[a->rd]);
+     return true;
+ }

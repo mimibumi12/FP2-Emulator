@@ -1,0 +1,1266 @@
+[
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "6K",
+    "frameRate": "23.98 fps",
+    "mbps": 3905,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "6K",
+    "frameRate": "24 fps",
+    "mbps": 3908,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "6K",
+    "frameRate": "25 fps",
+    "mbps": 4071,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "6K",
+    "frameRate": "29.97 fps",
+    "mbps": 4886,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "4K",
+    "frameRate": "23.98 fps",
+    "mbps": 1591,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "4K",
+    "frameRate": "24 fps",
+    "mbps": 1592,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "4K",
+    "frameRate": "25 fps",
+    "mbps": 1659,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "4K",
+    "frameRate": "29.97 fps",
+    "mbps": 1990,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "4K",
+    "frameRate": "47.95 fps",
+    "mbps": 3182,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "4K",
+    "frameRate": "48 fps",
+    "mbps": 3185,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "4K",
+    "frameRate": "50 fps",
+    "mbps": 3317,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "4K",
+    "frameRate": "59.94 fps",
+    "mbps": 3981,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "2K",
+    "frameRate": "23.98 fps",
+    "mbps": 398,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "2K",
+    "frameRate": "24 fps",
+    "mbps": 398,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "2K",
+    "frameRate": "25 fps",
+    "mbps": 415,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "2K",
+    "frameRate": "29.97 fps",
+    "mbps": 498,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "2K",
+    "frameRate": "47.95 fps",
+    "mbps": 796,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "2K",
+    "frameRate": "48 fps",
+    "mbps": 796,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "2K",
+    "frameRate": "50 fps",
+    "mbps": 830,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "2K",
+    "frameRate": "59.94 fps",
+    "mbps": 995,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "2K",
+    "frameRate": "100 fps",
+    "mbps": 1659,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW HQ",
+    "resolution": "2K",
+    "frameRate": "119.88 fps",
+    "mbps": 1991,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 137,
+    "manualEn": 140
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "6K",
+    "frameRate": "23.98 fps",
+    "mbps": 2603,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "6K",
+    "frameRate": "24 fps",
+    "mbps": 2605,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "6K",
+    "frameRate": "25 fps",
+    "mbps": 2714,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "6K",
+    "frameRate": "29.97 fps",
+    "mbps": 3257,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "4K",
+    "frameRate": "23.98 fps",
+    "mbps": 1061,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "4K",
+    "frameRate": "24 fps",
+    "mbps": 1061,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "4K",
+    "frameRate": "25 fps",
+    "mbps": 1106,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "4K",
+    "frameRate": "29.97 fps",
+    "mbps": 1327,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "4K",
+    "frameRate": "47.95 fps",
+    "mbps": 2121,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "4K",
+    "frameRate": "48 fps",
+    "mbps": 2123,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "4K",
+    "frameRate": "50 fps",
+    "mbps": 2211,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "4K",
+    "frameRate": "59.94 fps",
+    "mbps": 2654,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "2K",
+    "frameRate": "23.98 fps",
+    "mbps": 265,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "2K",
+    "frameRate": "24 fps",
+    "mbps": 265,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "2K",
+    "frameRate": "25 fps",
+    "mbps": 277,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "2K",
+    "frameRate": "29.97 fps",
+    "mbps": 332,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "2K",
+    "frameRate": "47.95 fps",
+    "mbps": 531,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "2K",
+    "frameRate": "48 fps",
+    "mbps": 531,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "2K",
+    "frameRate": "50 fps",
+    "mbps": 553,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "2K",
+    "frameRate": "59.94 fps",
+    "mbps": 663,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "2K",
+    "frameRate": "100 fps",
+    "mbps": 1106,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "ProRes RAW",
+    "resolution": "2K",
+    "frameRate": "119.88 fps",
+    "mbps": 1327,
+    "storage": [
+      "USB存储设备"
+    ],
+    "manual": 138,
+    "manualEn": 141
+  },
+  {
+    "format": "L-Log",
+    "resolution": "6K",
+    "frameRate": "23.98 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "6K",
+    "frameRate": "24 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "6K",
+    "frameRate": "25 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "6K",
+    "frameRate": "29.97 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "6K",
+    "frameRate": "48 fps",
+    "mbps": 300,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "6K",
+    "frameRate": "50 fps",
+    "mbps": 300,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "6K",
+    "frameRate": "59.94 fps",
+    "mbps": 300,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "4K",
+    "frameRate": "23.98 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "4K",
+    "frameRate": "24 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "4K",
+    "frameRate": "25 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "4K",
+    "frameRate": "29.97 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "4K",
+    "frameRate": "48 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "4K",
+    "frameRate": "50 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "4K",
+    "frameRate": "59.94 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "2K",
+    "frameRate": "23.98 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "2K",
+    "frameRate": "24 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "2K",
+    "frameRate": "25 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "2K",
+    "frameRate": "29.97 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "2K",
+    "frameRate": "48 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "2K",
+    "frameRate": "50 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "2K",
+    "frameRate": "59.94 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "2K",
+    "frameRate": "100 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "L-Log",
+    "resolution": "2K",
+    "frameRate": "119.88 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 139,
+    "manualEn": 142
+  },
+  {
+    "format": "H.265",
+    "resolution": "6K",
+    "frameRate": "23.98 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "6K",
+    "frameRate": "24 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "6K",
+    "frameRate": "25 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "6K",
+    "frameRate": "29.97 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "6K",
+    "frameRate": "48 fps",
+    "mbps": 300,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "6K",
+    "frameRate": "50 fps",
+    "mbps": 300,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "6K",
+    "frameRate": "59.94 fps",
+    "mbps": 300,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "4K",
+    "frameRate": "23.98 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "4K",
+    "frameRate": "24 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "4K",
+    "frameRate": "25 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "4K",
+    "frameRate": "29.97 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "4K",
+    "frameRate": "48 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "4K",
+    "frameRate": "50 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "4K",
+    "frameRate": "59.94 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "2K",
+    "frameRate": "23.98 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "2K",
+    "frameRate": "24 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "2K",
+    "frameRate": "25 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "2K",
+    "frameRate": "29.97 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "2K",
+    "frameRate": "48 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "2K",
+    "frameRate": "50 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "2K",
+    "frameRate": "59.94 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "2K",
+    "frameRate": "100 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.265",
+    "resolution": "2K",
+    "frameRate": "119.88 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 140,
+    "manualEn": 143
+  },
+  {
+    "format": "H.264",
+    "resolution": "4K",
+    "frameRate": "23.98 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  },
+  {
+    "format": "H.264",
+    "resolution": "4K",
+    "frameRate": "24 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  },
+  {
+    "format": "H.264",
+    "resolution": "4K",
+    "frameRate": "25 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  },
+  {
+    "format": "H.264",
+    "resolution": "4K",
+    "frameRate": "29.97 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  },
+  {
+    "format": "H.264",
+    "resolution": "4K",
+    "frameRate": "50 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  },
+  {
+    "format": "H.264",
+    "resolution": "4K",
+    "frameRate": "59.94 fps",
+    "mbps": 200,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  },
+  {
+    "format": "H.264",
+    "resolution": "2K",
+    "frameRate": "23.98 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  },
+  {
+    "format": "H.264",
+    "resolution": "2K",
+    "frameRate": "24 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  },
+  {
+    "format": "H.264",
+    "resolution": "2K",
+    "frameRate": "25 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  },
+  {
+    "format": "H.264",
+    "resolution": "2K",
+    "frameRate": "29.97 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  },
+  {
+    "format": "H.264",
+    "resolution": "2K",
+    "frameRate": "50 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  },
+  {
+    "format": "H.264",
+    "resolution": "2K",
+    "frameRate": "59.94 fps",
+    "mbps": 100,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  },
+  {
+    "format": "H.264",
+    "resolution": "2K",
+    "frameRate": "100 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  },
+  {
+    "format": "H.264",
+    "resolution": "2K",
+    "frameRate": "119.88 fps",
+    "mbps": 150,
+    "storage": [
+      "USB存储设备",
+      "SD卡",
+      "内部存储"
+    ],
+    "manual": 141,
+    "manualEn": 144
+  }
+]

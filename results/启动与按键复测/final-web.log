@@ -1,0 +1,56 @@
+ready {
+  id: 2,
+  state: 'running',
+  lcd: true,
+  dt: NaN,
+  warn: '',
+  transition: false
+}
+menu {
+  id: 3,
+  state: 'running',
+  lcd: true,
+  dt: 186,
+  warn: '',
+  transition: false
+}
+button delay from pointerup ms [
+  212, 226, 306, 270,
+  205, 155, 221, 195,
+  206, 170
+]
+off 45 {
+  id: -1,
+  state: 'stopped',
+  lcd: false,
+  dt: 170,
+  warn: '',
+  transition: false
+}
+resume 14 {
+  id: 13,
+  state: 'running',
+  lcd: true,
+  dt: 170,
+  warn: '',
+  transition: false
+}
+next direction {
+  id: 14,
+  state: 'running',
+  lcd: true,
+  dt: 212,
+  warn: '',
+  transition: false
+}
+{
+  keys: [
+    [ 'm', 204 ], [ 'd', 204 ],
+    [ 'u', 204 ], [ 'd', 204 ],
+    [ 'u', 204 ], [ 'd', 204 ],
+    [ 'u', 204 ], [ 'd', 204 ],
+    [ 'u', 204 ], [ 'd', 204 ],
+    [ 'u', 204 ], [ 'd', 204 ]
+  ],
+  errors: []
+}

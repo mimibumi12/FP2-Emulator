@@ -1,0 +1,74 @@
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -195,6 +195,13 @@
+     uint32_t data_offset;
+     size_t data_size;
+     uint8_t data[512];
++
++    /* The Studio eMMC is private to this VM, fixed for its lifetime.
++     * Buffer only consecutive user-area sectors within one CMD18. */
++    bool fp2_fixed;
++    uint64_t fp2_base;
++    uint32_t fp2_length;
++    uint8_t fp2_read[64 * KiB];
+     struct {
+         uint32_t write_counter;
+         uint8_t key[RPMB_KEY_MAC_LEN];
+@@ -916,6 +923,8 @@
+     uint64_t size;
+     uint64_t sect;
+ 
++    sd->fp2_fixed = sd_is_emmc(sd) && getenv("FP2_LIVE");
++    sd->fp2_length = 0;
+     trace_sdcard_reset();
+     if (sd->blk) {
+         blk_get_geometry(sd->blk, &sect);
+@@ -1114,6 +1123,23 @@
+ static void sd_blk_read(SDState *sd, uint64_t addr, uint32_t len)
+ {
+     trace_sdcard_read_block(addr, len);
++    if (sd->fp2_fixed && sd->blk && sd->current_cmd == 18 &&
++        len == sizeof(sd->data) && sd_part_offset(sd) == 0 &&
++        addr < sd->size && len <= sd->size - addr) {
++        uint32_t chunk = MIN(sizeof(sd->fp2_read), sd->size - addr);
++        if (sd->fp2_length < len || addr < sd->fp2_base ||
++            addr - sd->fp2_base > sd->fp2_length - len) {
++            sd->fp2_length = 0;
++            if (blk_pread(sd->blk, addr, chunk, sd->fp2_read, 0) == 0) {
++                sd->fp2_base = addr;
++                sd->fp2_length = chunk;
++            }
++        }
++        if (sd->fp2_length) {
++            memcpy(sd->data, sd->fp2_read + (addr - sd->fp2_base), len);
++            return;
++        }
++    }
+     addr += sd_part_offset(sd);
+     if (!sd->blk || blk_pread(sd->blk, addr, len, sd->data, 0) < 0) {
+         fprintf(stderr, "sd_blk_read: read error on host side\n");
+@@ -1122,6 +1148,7 @@
+ 
+ static void sd_blk_write(SDState *sd, uint64_t addr, uint32_t len)
+ {
++    sd->fp2_length = 0;
+     trace_sdcard_write_block(addr, len);
+     addr += sd_part_offset(sd);
+     if (!sd->blk || blk_pwrite(sd->blk, addr, len, sd->data, 0) < 0) {
+@@ -2491,6 +2518,7 @@
+     sd_rsp_type_t rtype;
+     int rsplen;
+ 
++    sd->fp2_length = 0;
+     if (!sd->blk || !blk_is_inserted(sd->blk)) {
+         return 0;
+     }
+@@ -2782,7 +2810,7 @@
+     uint8_t ret;
+     uint32_t io_len;
+ 
+-    if (!sd->blk || !blk_is_inserted(sd->blk)) {
++    if (!sd->blk || (!sd->fp2_fixed && !blk_is_inserted(sd->blk))) {
+         return dummy_byte;
+     }
+ 

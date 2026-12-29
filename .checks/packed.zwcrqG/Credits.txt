@@ -1,0 +1,9 @@
+FP2 Studio • Unofficial local simulator
+SIGMA fp2 firmware 1.01 segments, camera design and markings belong to their respective rights holders. No affiliation or endorsement is implied.
+Three.js (MIT) — see ../Runtime/web/vendor/LICENSE.
+Python 3.13.5 — Python Software Foundation and contributors, see Python.txt.
+FATtools 1.1.23 (GPLv3) and hexdump 3.3 (public domain) — sources under ../Runtime.
+QEMU 10.2.0 (GPLv2) — modified for simulated FP2 peripherals and RX sidecar. Matching source tree with board changes included, excluding unrelated ROM projects. Extract the archive and run sh build-qemu.sh from this directory in a writable copy.
+GLib 2.84.3 and GNU gettext libintl (LGPL), PCRE2 — dynamic libraries in ../../Frameworks. See LGPL-2.1.txt and PCRE2.txt.
+FFmpeg 9.0.2 (LGPL 2.1 or later) — independent executable built with VideoToolbox. Source and configuration included. Extract the archive and run sh build-ffmpeg.sh in a writable copy.
+Bundled FATtools mkfat.py accepts both uppercase and lowercase UTF-8 names in the embedded runtime.

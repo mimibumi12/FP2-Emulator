@@ -1,0 +1,32 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FP2 1.01 · 原厂菜单采样</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;background:#121314;color:#e9e9e9;font:16px system-ui;max-width:1140px;padding:28px 24px}
+header,nav,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}h1{font-weight:550;letter-spacing:-.5px;margin:0;font-size:clamp(20px,4vw,30px)}
+p,small{color:#b3b5b9}nav{justify-content:flex-start;margin:26px 0 15px}button,select{font:500 15px system-ui;background:#25272a;color:#e9e9e9;border:1px solid #414447;padding:9px 15px;border-radius:6px;cursor:pointer}
+button:hover{background:#32363a}button[aria-pressed=true]{color:#111;background:var(--accent);border-color:var(--accent)}
+img{display:block;width:100%;height:auto;margin:auto}figure{margin:0;background:black;border:1px solid #333}footer{margin:18px 0}output{font-variant-numeric:tabular-nums}a{color:#c8dbee}small{display:block;line-height:1.7}
+</style>
+<header><h1>FP2 1.01　原厂菜单采样</h1><select id="lang" aria-label="显示语言"><option value="zh">简体中文</option><option value="page">日本語</option></select></header>
+<nav id="tabs"></nav>
+<figure><img id="shot" width="1024" height="682" alt="原厂屏显层合成"></figure>
+<footer><button id="prev">← 上一页</button><output id="page"></output><button id="next">下一页 →</button></footer>
+<small>左右键翻阅 13 张原厂画面。此页只展示截图，运行固件请打开 FP2.command。<br>
+<a href="language.png">语言选择</a>　<a href="shutter.png">拍摄模式</a>　<a href="README.md">采样记录</a></small>
+<script>
+const $=id=>document.getElementById(id),groups=[['SHOOT',0,6,'#5abfdd'],['PLAY',6,2,'#fb6564'],['SYSTEM',8,5,'#fedf37']]
+let current=0
+function show(n){
+ current=(n+13)%13
+ const [name,start,count,color]=groups.find(([,a,b])=>current>=a&&current<a+b)
+ $('shot').src=$('lang').value+'-'+String(current+1).padStart(2,'0')+'.png'
+ $('shot').alt=name+' '+(current-start+1)
+ $('page').value=name+'　'+(current-start+1)+' / '+count
+ document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-pressed',b.textContent===name))
+}
+for(const [label,index,,color] of groups){let b=document.createElement('button');b.textContent=label;b.style.setProperty('--accent',color);b.onclick=()=>show(index);$('tabs').append(b)}
+$('prev').onclick=()=>show(current-1);$('next').onclick=()=>show(current+1)
+$('lang').onchange=()=>show(current)
+document.onkeydown=e=>{if(e.target.tagName!='SELECT'&&['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();show(current+(e.key==='ArrowRight'?1:-1))}}
+show(0)
+</script></html>

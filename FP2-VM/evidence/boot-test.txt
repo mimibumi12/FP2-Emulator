@@ -1,0 +1,13 @@
+PASS input length and content rejection
+FP2VM:LINUX aarch64 6.12.123-0-virt
+FP2VM:DATA ro=1 bytes=130901760 sha256=936bf6b2fb70cbd5de2acf64d16883dc2189cc90d2116ac333a87e642645583a
+FP2VM:VERIFIED
+FP2VM:HALT
+
+[6nuname -m; mount | grep /firmware; touch /firmware/test; exit
+aarch64
+tmpfs on /firmware type tmpfs (ro,nosuid,nodev,noexec,relatime,size=307200k,inode64)
+touch: /firmware/test: Read-only file system
+FP2VM:HALT
+
+PASS VM boot, guest checksum, read-only filesystem, shell, shutdown and original digest

@@ -1,0 +1,361 @@
+[
+  {
+    "image": "0002",
+    "profile": "shared",
+    "models": "SMP FPU MISC CLOCK PLL GATES CLKSEL TIMER PWM DISPLAY EMRESET SDHCI FABRIC LINUX LINUX_ONLY IPC",
+    "stop": "timed sample",
+    "seconds": 6.0,
+    "pcs": [
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "ffffff8008201c80"
+    ],
+    "spis": [],
+    "surfaces": [],
+    "mail": [],
+    "polling": false,
+    "input_sha256": "cd3780fa9719ddfe3a49bb28a4a3df689211ff61e9a137ca9fdb204cb4738830",
+    "segment_sha256": {
+      "kernel": "98ec7173a1dcb0786b7eaccc869af9ea48c902b1c7306ce84ef1f2a22eb58b94",
+      "initramfs": "54192396e595eb03d08d36c4328ba9c62a151260bba789a71e435d02ba3fb27c",
+      "dtb": "e322079e7bbac9a437f08ae3c3b15d6a1a35fd85dc10d50759050b74822aada1"
+    },
+    "boot": [
+      "Booting Linux on physical CPU 0x0000000003 [0x410fd034]",
+      "Linux version 4.19.124 (sigma@sigma) (gcc version 7.5.0 (Linaro GCC 7.5-2019.12)) #41 SMP Tue Oct 20 09:01:52 UTC 2026",
+      "Machine model: Socionext M20V EVB",
+      "Trying to unpack rootfs image as initramfs...",
+      "Freeing initrd memory: 29412K",
+      "sg_rtos_proxy_thread: Thread started.",
+      "Run /sbin/finit as init process",
+      "udevd[49]: starting eudev-3.2.5",
+      "sni_ipcu_send_msg:338 [ERROR] Not ready destination",
+      "sni_ipcu_drv_ioctl:214 [ERROR] sni_ipcu_send_msg(): -11"
+    ],
+    "dma_sample": [],
+    "dma_logged": 0,
+    "display_updates_logged": 0
+  },
+  {
+    "image": "0002",
+    "profile": "mail",
+    "models": "SMP FPU MISC CLOCK PLL GATES CLKSEL TIMER PWM DISPLAY EMRESET SDHCI FABRIC TICK HANDOFF LINUX IPC MT PANEL COPY I2C USB IMAGING SLOTS SG UART MAIL",
+    "stop": "timed sample",
+    "pcs": [
+      "00000004d35a4f40",
+      "00000004d3001c34",
+      "00000004d3001c34",
+      "ffffff8008216c60"
+    ],
+    "uart_tx_bytes": 2,
+    "spis": [
+      "170",
+      "249",
+      "251",
+      "259",
+      "268",
+      "269",
+      "270",
+      "64",
+      "76"
+    ],
+    "surfaces": [
+      "6 0 22c9800 4800 682 1",
+      "6 1 260be00 4800 682 1",
+      "6 2 2fd3000 4800 682 1",
+      "7 0 294e400 4800 682 1",
+      "7 1 2c90a00 4800 682 1"
+    ],
+    "mail": [
+      "2 1 send cpu3",
+      "1 5 send cpu3"
+    ],
+    "polling": false,
+    "seconds": 25,
+    "input_sha256": "cd3780fa9719ddfe3a49bb28a4a3df689211ff61e9a137ca9fdb204cb4738830",
+    "segment_sha256": {
+      "camera": "08e524899c95c53b9241b448732f8f597ec36306d9c66a146a8f266de8a5637e",
+      "kernel": "98ec7173a1dcb0786b7eaccc869af9ea48c902b1c7306ce84ef1f2a22eb58b94",
+      "initramfs": "54192396e595eb03d08d36c4328ba9c62a151260bba789a71e435d02ba3fb27c",
+      "dtb": "e322079e7bbac9a437f08ae3c3b15d6a1a35fd85dc10d50759050b74822aada1"
+    },
+    "boot": [
+      "Booting Linux on physical CPU 0x0000000003 [0x410fd034]",
+      "Linux version 4.19.124 (sigma@sigma) (gcc version 7.5.0 (Linaro GCC 7.5-2019.12)) #41 SMP Tue Oct 20 09:01:52 UTC 2026",
+      "Machine model: Socionext M20V EVB",
+      "Trying to unpack rootfs image as initramfs...",
+      "Freeing initrd memory: 29412K",
+      "sg_rtos_proxy_thread: Thread started.",
+      "Run /sbin/finit as init process",
+      "udevd[48]: starting eudev-3.2.5"
+    ],
+    "dma_sample": [
+      "1 3200 1068 4022c9800 40260be00",
+      "1 3200 1068 40294e400 402c90a00"
+    ],
+    "dma_logged": 2,
+    "display_updates_logged": 192
+  },
+  {
+    "image": "1002",
+    "profile": "mail",
+    "models": "SMP FPU MISC CLOCK PLL GATES CLKSEL TIMER PWM DISPLAY EMRESET SDHCI FABRIC TICK HANDOFF LINUX IPC MT PANEL COPY I2C USB IMAGING SLOTS SG UART MAIL",
+    "stop": "timed sample",
+    "pcs": [
+      "00000004d35b00e0",
+      "00000004d3001c34",
+      "00000004d3001c14",
+      "ffffff8008216c60"
+    ],
+    "uart_tx_bytes": 2,
+    "spis": [
+      "170",
+      "249",
+      "251",
+      "259",
+      "268",
+      "269",
+      "270",
+      "64",
+      "76"
+    ],
+    "surfaces": [
+      "6 0 22c9800 4800 682 1",
+      "6 1 260be00 4800 682 1",
+      "6 2 2fd3000 4800 682 1",
+      "7 0 294e400 4800 682 1",
+      "7 1 2c90a00 4800 682 1"
+    ],
+    "mail": [
+      "2 1 send cpu3",
+      "1 5 send cpu3"
+    ],
+    "polling": false,
+    "seconds": 25,
+    "input_sha256": "2f6ede5bb948256357e8e8faba8ad381f4362084d52c2b6cb49ef38bca0aaa08",
+    "segment_sha256": {
+      "camera": "995c84fd1c16c612fdc83061a91d39798fb7a19e18f66c00a10edd23da9cfe34",
+      "kernel": "98ec7173a1dcb0786b7eaccc869af9ea48c902b1c7306ce84ef1f2a22eb58b94",
+      "initramfs": "54192396e595eb03d08d36c4328ba9c62a151260bba789a71e435d02ba3fb27c",
+      "dtb": "e322079e7bbac9a437f08ae3c3b15d6a1a35fd85dc10d50759050b74822aada1"
+    },
+    "boot": [
+      "Booting Linux on physical CPU 0x0000000003 [0x410fd034]",
+      "Linux version 4.19.124 (sigma@sigma) (gcc version 7.5.0 (Linaro GCC 7.5-2019.12)) #41 SMP Tue Oct 20 09:01:52 UTC 2026",
+      "Machine model: Socionext M20V EVB",
+      "Trying to unpack rootfs image as initramfs...",
+      "Freeing initrd memory: 29412K",
+      "sg_rtos_proxy_thread: Thread started.",
+      "Run /sbin/finit as init process",
+      "udevd[49]: starting eudev-3.2.5"
+    ],
+    "dma_sample": [
+      "1 3200 1068 4022c9800 40260be00",
+      "1 3200 1068 40294e400 402c90a00"
+    ],
+    "dma_logged": 2,
+    "display_updates_logged": 213
+  },
+  {
+    "image": "0002",
+    "profile": "storage-mt",
+    "models": "SMP FPU MISC CLOCK PLL GATES CLKSEL TIMER PWM DISPLAY EMRESET SDHCI FABRIC TICK HANDOFF LINUX IPC MT PANEL COPY I2C USB IMAGING SLOTS SG UART MAIL MEDIA",
+    "stop": "timed sample",
+    "seconds": 27.0,
+    "pcs": [
+      "00000004d35a4f40",
+      "00000004d3001c34",
+      "00000004d3001c34",
+      "ffffff8008216c60"
+    ],
+    "uart_tx_bytes": 2,
+    "spis": [
+      "170",
+      "249",
+      "251",
+      "259",
+      "268",
+      "269",
+      "270",
+      "64",
+      "76"
+    ],
+    "surface_hashes": {
+      "layer-6-1.raw": "082781876969988b6f8bd679ba3fa58054097c98ba5a15999120d640e05a426e",
+      "layer-6-0.raw": "082781876969988b6f8bd679ba3fa58054097c98ba5a15999120d640e05a426e"
+    },
+    "surfaces": [
+      "6 0 22c9800 4800 682 2",
+      "6 1 260be00 4800 682 2",
+      "6 2 2fd3000 4800 682 1",
+      "7 0 294e400 4800 682 1",
+      "7 1 2c90a00 4800 682 1"
+    ],
+    "mail": [
+      "2 1 send cpu3",
+      "1 5 send cpu3"
+    ],
+    "polling": false,
+    "input_sha256": "cd3780fa9719ddfe3a49bb28a4a3df689211ff61e9a137ca9fdb204cb4738830",
+    "segment_sha256": {
+      "camera": "08e524899c95c53b9241b448732f8f597ec36306d9c66a146a8f266de8a5637e",
+      "kernel": "98ec7173a1dcb0786b7eaccc869af9ea48c902b1c7306ce84ef1f2a22eb58b94",
+      "initramfs": "54192396e595eb03d08d36c4328ba9c62a151260bba789a71e435d02ba3fb27c",
+      "dtb": "e322079e7bbac9a437f08ae3c3b15d6a1a35fd85dc10d50759050b74822aada1"
+    },
+    "boot": [
+      "Booting Linux on physical CPU 0x0000000003 [0x410fd034]",
+      "Linux version 4.19.124 (sigma@sigma) (gcc version 7.5.0 (Linaro GCC 7.5-2019.12)) #41 SMP Tue Oct 20 09:01:52 UTC 2026",
+      "Machine model: Socionext M20V EVB",
+      "Trying to unpack rootfs image as initramfs...",
+      "Freeing initrd memory: 29412K",
+      "sg_rtos_proxy_thread: Thread started.",
+      "Run /sbin/finit as init process",
+      "udevd[49]: starting eudev-3.2.5"
+    ],
+    "dma_sample": [
+      "1 3200 1068 4022c9800 40260be00",
+      "1 3200 1068 40294e400 402c90a00",
+      "1 3200 682 40260be00 4022c9800",
+      "1 3200 682 402c90a00 40294e400",
+      "1 3200 682 4022c9800 40260be00",
+      "1 3200 682 40294e400 402c90a00"
+    ],
+    "dma_logged": 10,
+    "display_updates_logged": 200
+  },
+  {
+    "image": "0002",
+    "profile": "mail-paced",
+    "models": "SMP FPU MISC CLOCK PLL GATES CLKSEL TIMER PWM DISPLAY EMRESET SDHCI FABRIC TICK HANDOFF LINUX IPC PACED PANEL COPY I2C USB IMAGING SLOTS SG UART MAIL",
+    "stop": "missing MMIO",
+    "seconds": 70.0,
+    "icount_shift": 3,
+    "op": "read",
+    "core": 0,
+    "pc": "0x4d30e8140",
+    "address": "0x0",
+    "uart_tx_bytes": 49,
+    "spis": [
+      "169",
+      "170",
+      "249",
+      "251",
+      "259",
+      "264",
+      "268",
+      "269",
+      "270",
+      "354",
+      "83"
+    ],
+    "surface_hashes": {},
+    "surfaces": [
+      "6 0 22c9800 4800 682 1",
+      "6 1 260be00 4800 682 1",
+      "6 2 2fd3000 4800 682 1",
+      "7 0 294e400 4800 682 1",
+      "7 1 2c90a00 4800 682 1"
+    ],
+    "mail": [
+      "2 0 send cpu0",
+      "2 0 send cpu0"
+    ],
+    "polling": false,
+    "input_sha256": "cd3780fa9719ddfe3a49bb28a4a3df689211ff61e9a137ca9fdb204cb4738830",
+    "segment_sha256": {
+      "camera": "08e524899c95c53b9241b448732f8f597ec36306d9c66a146a8f266de8a5637e",
+      "kernel": "98ec7173a1dcb0786b7eaccc869af9ea48c902b1c7306ce84ef1f2a22eb58b94",
+      "initramfs": "54192396e595eb03d08d36c4328ba9c62a151260bba789a71e435d02ba3fb27c",
+      "dtb": "e322079e7bbac9a437f08ae3c3b15d6a1a35fd85dc10d50759050b74822aada1"
+    },
+    "boot": [
+      "Booting Linux on physical CPU 0x0000000003 [0x410fd034]",
+      "Linux version 4.19.124 (sigma@sigma) (gcc version 7.5.0 (Linaro GCC 7.5-2019.12)) #41 SMP Tue Oct 20 09:01:52 UTC 2026",
+      "Machine model: Socionext M20V EVB",
+      "Trying to unpack rootfs image as initramfs..."
+    ],
+    "dma_sample": [
+      "1 3200 1068 4022c9800 40260be00",
+      "1 3200 1068 40294e400 402c90a00",
+      "1 3200 682 40260be00 4022c9800",
+      "1 3200 682 402c90a00 40294e400",
+      "1 3200 682 4022c9800 40260be00",
+      "1 3200 682 40294e400 402c90a00"
+    ],
+    "dma_logged": 40,
+    "display_updates_logged": 261
+  },
+  {
+    "image": "1002",
+    "profile": "mail-paced",
+    "models": "SMP FPU MISC CLOCK PLL GATES CLKSEL TIMER PWM DISPLAY EMRESET SDHCI FABRIC TICK HANDOFF LINUX IPC PACED PANEL COPY I2C USB IMAGING SLOTS SG UART MAIL",
+    "stop": "timed sample",
+    "seconds": 125.0,
+    "icount_shift": 3,
+    "pcs": [
+      "00000004d35b00e0",
+      "00000004d3001c18",
+      "00000004d3001c14",
+      "ffffff8008216c60"
+    ],
+    "uart_tx_bytes": 105,
+    "spis": [
+      "170",
+      "249",
+      "251",
+      "259",
+      "264",
+      "268",
+      "269",
+      "270",
+      "354",
+      "64",
+      "75",
+      "76",
+      "83"
+    ],
+    "surface_hashes": {},
+    "surfaces": [
+      "6 0 22c9800 4800 682 1",
+      "6 1 260be00 4800 682 1",
+      "6 2 2fd3000 4800 682 1",
+      "7 0 294e400 4800 682 1",
+      "7 1 2c90a00 4800 682 1"
+    ],
+    "mail": [
+      "2 0 send cpu0",
+      "2 0 send cpu0",
+      "2 0 receive cpu3",
+      "2 0 receive cpu3",
+      "2 0 ack cpu3",
+      "2 1 send cpu3",
+      "1 5 send cpu3"
+    ],
+    "polling": false,
+    "input_sha256": "2f6ede5bb948256357e8e8faba8ad381f4362084d52c2b6cb49ef38bca0aaa08",
+    "segment_sha256": {
+      "camera": "995c84fd1c16c612fdc83061a91d39798fb7a19e18f66c00a10edd23da9cfe34",
+      "kernel": "98ec7173a1dcb0786b7eaccc869af9ea48c902b1c7306ce84ef1f2a22eb58b94",
+      "initramfs": "54192396e595eb03d08d36c4328ba9c62a151260bba789a71e435d02ba3fb27c",
+      "dtb": "e322079e7bbac9a437f08ae3c3b15d6a1a35fd85dc10d50759050b74822aada1"
+    },
+    "boot": [
+      "Booting Linux on physical CPU 0x0000000003 [0x410fd034]",
+      "Linux version 4.19.124 (sigma@sigma) (gcc version 7.5.0 (Linaro GCC 7.5-2019.12)) #41 SMP Tue Oct 20 09:01:52 UTC 2026",
+      "Machine model: Socionext M20V EVB",
+      "Trying to unpack rootfs image as initramfs...",
+      "Freeing initrd memory: 29412K",
+      "sg_rtos_proxy_thread: Thread started.",
+      "Run /sbin/finit as init process",
+      "udevd[48]: starting eudev-3.2.5"
+    ],
+    "dma_sample": [
+      "1 3200 1068 4022c9800 40260be00",
+      "1 3200 1068 40294e400 402c90a00"
+    ],
+    "dma_logged": 2,
+    "display_updates_logged": 213
+  }
+]

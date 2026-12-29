@@ -1,0 +1,23 @@
+--- a/hw/rx/rx-gdbsim.c
++++ b/hw/rx/rx-gdbsim.c
+@@ -29,6 +29,9 @@
+ #include "system/reset.h"
+ #include "hw/boards.h"
+ #include "qom/object.h"
++#include "qemu/timer.h"
++#include "qemu/bswap.h"
++#include "rx-clock.inc"
+ 
+ /* Same address of GDB integrated simulator */
+ #define SDRAM_BASE  EXT_CS_BASE
+@@ -114,6 +117,10 @@
+     }
+ 
+     qdev_realize(DEVICE(&s->mcu), NULL, &error_abort);
++
++    if (getenv("FP2_RX")) {
++        fp_rx_devices(sysmem, &s->mcu.icu);
++    }
+ 
+     /* Load kernel and dtb */
+     if (kernel_filename) {

@@ -1,0 +1,12 @@
+cold ms 5468
+first MENU ms (20, 151, 171)
+medians in ms: queue, accepted to scanout, total
+du spaced [3, 205, 207]
+du continuous [17, 164, 179]
+DU continuous [5, 146, 151]
+RL continuous [5, 152, 157]
+mm continuous [111, 190, 306]
+du 8 queued frames OK
+DU 8 queued frames OK
+RL 8 queued frames OK
+queued language change ms (2222, 170, 2393)

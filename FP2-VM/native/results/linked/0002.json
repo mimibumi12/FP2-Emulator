@@ -1,0 +1,248 @@
+{
+  "image": "0002",
+  "seconds": 50.0,
+  "profile": "inputs",
+  "sha256": "08e524899c95c53b9241b448732f8f597ec36306d9c66a146a8f266de8a5637e",
+  "cpu_exceptions_traced": false,
+  "camera_faults": [],
+  "stop": "timed sample",
+  "pcs": [
+    "00000004d3001c18",
+    "00000004d3001c34",
+    "00000004d3001c10",
+    "ffffff80084b1318"
+  ],
+  "panel_irq": [
+    "tick",
+    "cleared",
+    "tick",
+    "cleared"
+  ],
+  "mail": [
+    "2 0 send cpu0",
+    "2 0 send cpu0"
+  ],
+  "frames": [
+    {
+      "name": "frame-00-layer-6.raw",
+      "sha256": "ca32ca3d0dd77383566ebba3d4cd0854f207b603e3e1dc6ab0f96b7523ec7baa",
+      "values": 16
+    },
+    {
+      "name": "frame-01-layer-6.raw",
+      "sha256": "05e36dd78527a2d4f98e62f4a72933b97d4e023b273fc60929a373667ad2b980",
+      "values": 17
+    },
+    {
+      "name": "frame-02-layer-6.raw",
+      "sha256": "2ebbbbd971400a0e955579967585b89938237c0d71ca76df078942ff6895a263",
+      "values": 16
+    },
+    {
+      "name": "frame-03-layer-6.raw",
+      "sha256": "a61d10a379948add1c04039fb6061fe25bc2782f201e35951dd54e7075194edd",
+      "values": 1
+    },
+    {
+      "name": "frame-04-layer-7.raw",
+      "sha256": "dadb8851d2279f1785cec556ca8d77735f99a47262962741e0ed060a73d361ed",
+      "values": 2
+    },
+    {
+      "name": "frame-05-layer-7.raw",
+      "sha256": "e47ff6fe745d8e454b931917f54e0d39d1bf7bb42ff48bc17304380937b6d025",
+      "values": 2
+    },
+    {
+      "name": "frame-06-layer-7.raw",
+      "sha256": "b96100eb1008271bac2797cfc0f59b859cd12e24f5c68e06c3f7c67856df599d",
+      "values": 2
+    },
+    {
+      "name": "frame-07-layer-7.raw",
+      "sha256": "30ae0e9bf9613a38285f1b6e6a5260aff4540de2b418656b11e0126da67919bd",
+      "values": 2
+    },
+    {
+      "name": "frame-08-layer-7.raw",
+      "sha256": "a61d10a379948add1c04039fb6061fe25bc2782f201e35951dd54e7075194edd",
+      "values": 1
+    }
+  ],
+  "uart_channels": {
+    "7": 183,
+    "8": 55
+  },
+  "mmc_commands": [
+    "00",
+    "01",
+    "01",
+    "02",
+    "03",
+    "09",
+    "07",
+    "06",
+    "13",
+    "16",
+    "08",
+    "06",
+    "16",
+    "08",
+    "08",
+    "08",
+    "08",
+    "08",
+    "08",
+    "08",
+    "08",
+    "06",
+    "13",
+    "18",
+    "25",
+    "17",
+    "24",
+    "18",
+    "18",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "24",
+    "24",
+    "17",
+    "18",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17",
+    "17"
+  ],
+  "mount_trace": [
+    "00000004d30386f4",
+    "00000004d30386fc",
+    "00000004d3038700",
+    "00000004d3038714",
+    "00000004d3038718",
+    "00000004d303871c",
+    "00000004d303872c",
+    "00000004d303873c",
+    "00000004d303874c",
+    "00000004d3038758",
+    "00000004d3038764"
+  ],
+  "link_trace": {
+    "0x4d3259eac": 21,
+    "0x4d3259e98": 21,
+    "0x4d3259b5c": 30,
+    "0x4d3259ec4": 21,
+    "0x4d3259b68": 30,
+    "0x4d3259ebc": 21
+  },
+  "accepted_pc": "0x4d3259eac",
+  "accepted_hits": 21,
+  "ready_timeout_hits": 30,
+  "wire": {
+    "request": 0,
+    "ready": 0,
+    "requests": 106,
+    "sampled_requests": 106,
+    "ready_edges": 362,
+    "sampled_ready": 362,
+    "rx_live": 1,
+    "spi_enabled": 0,
+    "transactions": 182,
+    "duplex": 182,
+    "reads": 1181,
+    "armed": 0,
+    "arm_seen": 266,
+    "sub_seen": 106,
+    "arm_received": 182,
+    "sub_received": 182,
+    "paired_aa": 21
+  },
+  "rx_image": "49eef35b976d194b6471705b7b6202b71c6f7d738cec2d72c5614f141b184f22",
+  "rx_i2c": [
+    "25 R",
+    "25 W",
+    "69 R",
+    "69 W"
+  ],
+  "rx_pc": [
+    "0xfffe432a"
+  ],
+  "rx_enabled": [
+    "28",
+    "64",
+    "67",
+    "68",
+    "129",
+    "246",
+    "247",
+    "248",
+    "249"
+  ],
+  "rx_errors": [],
+  "icon_ram_sha256": "468b8e9ad32d2c45de732ab73aecce890a2f140cfe1c1e3a4bb09ac356143f48",
+  "icon_media_sha256": "468b8e9ad32d2c45de732ab73aecce890a2f140cfe1c1e3a4bb09ac356143f48",
+  "icons_loaded": true,
+  "icount_shift": 3,
+  "mounted": true,
+  "media_reads": [
+    "0x0",
+    "0x800",
+    "0x880",
+    "0x1a2c",
+    "0x7d87454",
+    "0x7d8fc54"
+  ],
+  "adc_masks": [
+    "f0",
+    "e0",
+    "20",
+    "20",
+    "20",
+    "20"
+  ],
+  "key_samples": [
+    "7500 12236855224",
+    "9000 14336855224",
+    "10500 16436867544",
+    "12000 18536867520"
+  ],
+  "buttons": [],
+  "temperature_samples": [
+    25.0,
+    25.0,
+    27.0,
+    25.0,
+    25.15
+  ],
+  "temperature_state": 0,
+  "rx_charge_raw": 200,
+  "rx_therm_raw": 6438,
+  "mailbox_reads": [],
+  "dsi_packets_logged": 196,
+  "incomplete_payloads": 0,
+  "linux": [
+    "Booting Linux on physical CPU 0x0000000003 [0x410fd034]",
+    "Linux version 4.19.124 (sigma@sigma) (gcc version 7.5.0 (Linaro GCC 7.5-2019.12)) #41 SMP Tue Oct 20 09:01:52 UTC 2026"
+  ]
+}

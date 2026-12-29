@@ -1,0 +1,122 @@
+"""Exercise the Mac launcher's import pipe, the display protocol and real guest reboots."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import urllib.error
+
+ROOT=Path(__file__).resolve().parents[1]
+BIN=ROOT/'原厂资料/FP2_V101.BIN'
+SOURCE=ROOT.parent/'FP2-Analysis/output/FP2_V101_完整提取/segments'
+
+
+def check(home, runtime, executable):
+    profile=home/'Library/Application Support/FP2 Studio/1002'
+    source=home/'自定义测试版'/'segments'
+    source.mkdir(parents=True)
+    for name in ('1002.bin','2000.bin','3004.bin'):
+        shutil.copyfile(SOURCE/name,source/name)
+    with (source/'1002.bin').open('r+b') as f:
+        f.seek(0xf493b8)
+        assert f.read(15)=='撮影モード'.encode()
+        f.seek(-15,1)
+        f.write(b'FP2 STUDIO DEMO')
+    proc=subprocess.Popen([executable,'-Bu',runtime/'launcher.py'],cwd=runtime,
+                          env=dict(os.environ,HOME=str(home)),stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+    try:
+        line=proc.stdout.readline()
+        assert line.startswith(b'FP2_PORT='),line
+        url='http://127.0.0.1:'+str(int(line.split(b'=')[1]))
+        def request(path,body=None,status=200):
+            req=urllib.request.Request(url+'/api/'+path,body,{'Origin':url,'Content-Type':'text/plain'})
+            try:
+                with urllib.request.urlopen(req,timeout=20) as r:
+                    assert r.status==status
+                    meta=r.headers.get('X-FP2-State')
+                    raw=r.read()
+                    if meta:
+                        assert len(raw)==1024*682*4
+                        return json.loads(meta),raw
+                    return json.loads(raw) if raw else None
+            except urllib.error.HTTPError as e:
+                assert e.code==status,(e.code,e.read())
+        def install(path):
+            proc.stdin.write(json.dumps({'import':str(path)}).encode()+b'\n')
+            proc.stdin.flush()
+            line=proc.stdout.readline()
+            assert line.startswith(b'FP2_IMPORT='),line
+            return json.loads(line[11:])
+        serial=0
+        def wait(active,menu=False):
+            nonlocal serial
+            end=time.monotonic()+40
+            h=''
+            while time.monotonic()<end:
+                reply=request('display?after='+str(serial))
+                info,pixels=reply if isinstance(reply,tuple) else (reply,None)
+                assert info['firmware']==active and info['state'] in ('running','starting'),info
+                assert 'warning' not in info,info
+                if pixels:
+                    serial=info['frame']
+                    h=hashlib.sha256(pixels).hexdigest()[:10]
+                    if menu and h in ('d9a7ea3a96','e1f7d38f19'):continue
+                    print(active[:8], 'MENU' if menu else 'boot',h,flush=True)
+                    return h,pixels
+            raise AssertionError((active,h))
+        assert request('firmware')['active']=='builtin'
+        assert 'error' in install(home)
+        original=install(BIN)['item']
+        assert not original['custom']
+        demo=install(source.parent)['item']
+        assert demo['changed']==['1002']
+        assert len(request('firmware')['items'])==3
+        assert wait('builtin')[0] in ('d9a7ea3a96','e1f7d38f19')
+        request('key',b'm',204)
+        h,stock=wait('builtin',True)
+        assert h=='07575be14c'
+        request('firmware',b'../folder',400)
+        request('firmware',b'f'*64,422)
+        assert request('state')['firmware']=='builtin'
+        target=demo['id']
+        switched=request('firmware',target.encode())
+        assert switched['state']=='starting' and switched['firmware']==target
+        assert wait(target)[0] in ('d9a7ea3a96','e1f7d38f19')
+        request('key',b'm',204)
+        h,changed=wait(target,True)
+        if '--capture' in sys.argv:
+            import PIL.Image
+            for label,frame in [('builtin',stock),('custom',changed)]:
+                PIL.Image.frombytes('RGBA',(1024,682),frame,'raw','BGRA').save(ROOT/'.checks/studio-1.1'/(label+'.png'))
+        assert changed!=stock, 'custom menu was not rendered'
+        assert request('firmware')['active']==target
+        request('key',b'lddoouro',204)
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            if wait(target,True)[0]=='1b1a38c505':break
+        else:raise AssertionError('language selection')
+        assert request('firmware',b'builtin')['state']=='starting'
+        assert (profile/'Profiles'/target/'fp2-1002.settings').is_file()
+        wait('builtin')
+        request('key',b'm',204)
+        assert wait('builtin',True)[1]==stock
+        print('Custom menu, private settings and stock recovery OK',flush=True)
+    finally:
+        proc.stdin.close()
+        assert proc.wait(timeout=20)==0
+
+
+if __name__=='__main__':
+    runtime=ROOT
+    executable=ROOT/'FP2-VM/native/.venv/bin/python'
+    if '--app' in sys.argv:
+        app=Path(sys.argv[sys.argv.index('--app')+1]).resolve()/'Contents'
+        runtime=app/'Resources/Runtime'
+        executable=app/'MacOS/studio-python'
+    with tempfile.TemporaryDirectory(prefix='fp2-firmware-') as d:
+        check(Path(d),runtime,executable)

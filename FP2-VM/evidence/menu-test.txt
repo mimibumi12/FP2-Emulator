@@ -1,0 +1,7 @@
+FP2VM:LINUX aarch64 6.12.123-0-virt
+FP2VM:DATA ro=1 bytes=130901760 sha256=936bf6b2fb70cbd5de2acf64d16883dc2189cc90d2116ac333a87e642645583a
+FP2VM:VERIFIED
+CINE 105 PASS
+STILL 108 PASS
+CINE and STILL quick menus PASS
+131 unique entries and 533 option selections passed

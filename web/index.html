@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>SIGMA FP2 · 原厂固件模拟器</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main id="studio">
+ <header><div class="brand">SIGMA <b>FP2</b></div>
+ <div class="status"><i></i><span id="state" aria-live="polite">载入机身</span><small id="version">FW 1.01</small></div>
+ <div class="tools">
+ <button id="firmware" title="固件管理" aria-label="固件管理" aria-haspopup="dialog" aria-controls="firmwarePanel"><i data-ico="chip"></i><span>固件</span></button>
+ <button id="readImage" title="导入设置二维码图片" aria-label="导入设置二维码图片"><i data-ico="scan"></i><span>选择图片</span></button>
+ <input hidden type="file" id="qrFile" accept="image/png,image/jpeg,image/heic,image/heif">
+ <button id="card" title="打开虚拟 SD 卡" aria-label="打开虚拟 SD 卡" data-ico="sd"></button>
+ <span class="divider"></span>
+ <button id="power" title="电源" aria-label="电源" data-ico="power"></button>
+ <button id="restart" title="重新启动" aria-label="重新启动" data-ico="restart"></button>
+ <span class="divider"></span>
+ <button id="help" title="操作指南" aria-label="操作指南" data-ico="help"></button>
+ <button id="fullscreen" title="全屏" aria-label="全屏" data-ico="expand"></button>
+ </div></header>
+ <section id="stage">
+   <div class="shadow"></div>
+   <canvas id="scene" tabindex="0" aria-label="FP2 三维机身，拖动旋转，滚轮缩放，点按机身按键"></canvas>
+   <div id="fullPress" hidden><i data-ico="camera"></i><span>按下快门</span></div>
+   <div id="markers"></div>
+   <div id="tip"></div>
+   <div id="loading"><span>载入三维机身</span><b></b></div>
+   <div id="problem" hidden></div>
+ </section>
+ <footer>
+   <button id="guide" aria-pressed="false"><i data-ico="focus"></i>按键提示</button>
+   <label class="tilt" title="屏幕开合角度"><input id="tilt" type="range" min="0" max="90" value="0" aria-label="屏幕开合角度" disabled><output id="degrees" for="tilt">0°</output></label>
+   <div class="dock">
+    <button data-view="rear" class="active"><i data-ico="rear"></i>背面</button>
+    <button data-view="top"><i data-ico="top"></i>顶部</button>
+    <button data-view="front"><i data-ico="front"></i>正面</button>
+    <span class="divider"></span>
+    <button data-view="lcd" title="双击屏幕切换"><i data-ico="zoom"></i>屏幕</button>
+   </div>
+   <div class="scale"><button id="minus" aria-label="缩小" data-ico="minus"></button><button id="fit" title="复位视角">100%</button><button id="plus" aria-label="放大" data-ico="plus"></button></div>
+ </footer>
+ <div id="remote">
+ <button data-key="MENU" title="菜单 / 返回">MENU</button>
+ <button data-key="LEFT" title="左">←</button>
+ <button data-key="UP" title="上">↑</button>
+ <button data-key="DOWN" title="下">↓</button>
+ <button data-key="RIGHT" title="右">→</button>
+ <button data-key="OK" title="确认">OK</button>
+ </div>
+ <div id="recording" hidden><i></i><span>00:00</span></div>
+ <section id="review" hidden aria-label="SD 卡回放">
+   <button id="prevFile" data-ico="prev" aria-label="上一项"></button>
+   <div class="fileinfo"><strong></strong><small></small></div>
+   <button id="nextFile" data-ico="next" aria-label="下一项"></button>
+   <div class="transport" hidden>
+     <button id="moviePlay" aria-label="播放或暂停"><i data-ico="start"></i><i data-ico="pause"></i></button>
+     <input type="range" value="0" min="0" step=".01" id="scrub" aria-label="录像进度">
+     <output id="duration">00:00</output>
+   </div>
+   <button id="endReview" data-ico="close" title="返回相机" aria-label="返回相机"></button>
+ </section>
+ <div id="toast" role="status"></div>
+ <dialog id="firmwarePanel" aria-labelledby="firmwareTitle">
+ <div class="title"><span id="firmwareTitle">固件管理</span><button id="closeFirmware" aria-label="关闭" data-ico="close" autofocus></button></div>
+ <p>用 FP2 1.01 原厂 .BIN 创建同版副本，或导入已提取的 segments 文件夹。自定义固件仅供实验，请确认来源可信。</p>
+ <div id="firmwareList" role="radiogroup" aria-label="本机固件"></div>
+ <p id="firmwareNotice" role="status"></p>
+ <div class="firmwareActions">
+  <button id="importFirmware" disabled><i data-ico="folder"></i>导入固件</button>
+  <button id="switchFirmware" disabled>切换并重启</button>
+ </div>
+ </dialog>
+ <dialog id="instructions"><div class="title">操作指南<button id="dismiss" aria-label="关闭" data-ico="close"></button></div>
+ <p>点击 MENU 打开或返回。点后拨轮的四个方向移动，点中心确认。</p>
+ <p>切到顶部，点击或沿槽拖动电源和 CINE／STILL 拨杆。</p>
+ <p>按住快门即半按，拖到「按下快门」松手才全按。STILL 拍照，CINE 开始或结束录像。也可以直接点 REC。</p>
+ <p>点机背回放键查看 SD 卡，左右切换，确认键播放或暂停。点右上角扫码图标选择照片，再进入 SYSTEM → 管理设置 → 读取设置，由相机识别。</p>
+ <p>拖动机身旋转，滚轮缩放。按住拨轮沿圆周转动，或在拨轮上滚动，可翻页或移动选项。</p>
+ <p>在机背屏幕上向上拖动展开，向下拖动合拢。也可以用底栏滑块调节角度。双击屏幕放大，再次双击返回。</p>
+ <p id="locale">简体中文　从初始菜单使用后拨轮，向左一次、向下两次、确认两次，再向上、向右、确认。</p>
+ <small>当前为虚拟机身，无真实取景信号。设置自动保存到本机。电源键待机，再次开机回到原画面。</small>
+ </dialog>
+</main>
+<script type="module" src="/app.js"></script>
+</body></html>

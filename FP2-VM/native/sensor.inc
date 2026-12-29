@@ -1,0 +1,467 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Milbeaut IM_PRO signal-generator experiment. 1002 offsets 0xa8040,
+// 0xa8060, 0xa8240 and 0x39ec10 define the SG trigger state machine.
+// 0xa49d0, 0xa5000, 0xa50f0 are the three corresponding IRQ handlers.
+// This is an estimated 60 Hz sync source, not an image generator.
+typedef struct {
+    unsigned index;
+    QEMUTimer *timer;
+    bool active;
+    bool second;
+    unsigned ticks;
+} FP2SensorSync;
+
+static FP2Bank *sensor_regs;
+static FP2SensorSync sensor_sync[4];
+static int64_t sync_half_ns=8333333;
+static int64_t sensor_phase_ns(void)
+{
+    // Dual SG mode programs a 62.666 ms pre-VD deadline plus
+    // a second 1 ms interval. A nominal 15 Hz cycle fits both.
+    if (getenv("FP2_DUAL_RATE") && sensor_sync[1].active) return 33333333;
+    return sync_half_ns;
+}
+
+static qemu_irq sensor_lines[5];
+typedef struct {
+    unsigned index;
+    unsigned reports;
+    uint32_t pending_edge;
+    QEMUTimer *edge;
+} FP2LinkRx;
+static FP2LinkRx sensor_rx[2];
+
+// 1002: 0x39f1b0 initializes both SLVS-EC receivers, then 0xa82a0
+// starts each stream. IRQ183/184 enter 0xa4380. Channel-specific
+// status is copied by 0x39d660/0x39d5d0 to the consumer at 0x39f2c0.
+static void sensor_rx_update(FP2LinkRx *rx)
+{
+    uint8_t *r=sensor_regs->bytes+0x1500+rx->index*0x400;
+    qemu_set_irq(sensor_lines[3+rx->index], (ldl_le_p(r+8)&ldl_le_p(r+12))!=0);
+}
+
+static void sensor_rx_edge(void *opaque)
+{
+    FP2LinkRx *rx=opaque;
+    uint8_t *r=sensor_regs->bytes+0x1500+rx->index*0x400;
+    if (((ldl_le_p(r+4)>>14)&3)!=1 || !sensor_sync[0].active) return;
+    // Link activity only, with no invented payload or DMA completion.
+    uint32_t event=rx->pending_edge;
+    stl_le_p(r+8,ldl_le_p(r+8)|event);
+    // 0x39f48c handles link activity; 0x39f4ec reports the second
+    // boundary for the two-receiver wait at 0x3a0890. The interval is an
+    // estimate. Never set interrupt flags in guest task memory.
+    rx->pending_edge=event==2 ? 0x10 : 2;
+    timer_mod(rx->edge,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+sensor_phase_ns());
+    if (rx->reports++<32)
+        fprintf(stderr,"SENSOR link=%u edge=%x mask=%x ns=%" PRId64 "\n",
+                rx->index,event,ldl_le_p(r+12),qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    sensor_rx_update(rx);
+}
+
+static bool sensor_rx_write(hwaddr offset,uint32_t value)
+{
+    unsigned index=(offset-0x1400)>>10;
+    unsigned reg=(offset-0x1400)&0x3ff;
+    FP2LinkRx *rx=&sensor_rx[index];
+    uint8_t *r=sensor_regs->bytes+offset;
+    // 0xa4774 and 0xa47fc..0xa4814 acknowledge PCS, INTN, LINK,
+    // MAC0 and MAC1 status with W1C. Keep the guest's initial clear
+    // writes from becoming spurious PCS and packet error interrupts.
+    if (reg==0x24 || reg==0x110 || reg==0x118 || reg==0x11c ||
+        reg==0x208 || reg==0x210 || reg==0x218 || reg==0x21c) {
+        stl_le_p(r,ldl_le_p(r)&~value);
+        return true;
+    }
+    if (reg==0x104 || reg==0x204) {
+        unsigned command=(value>>14)&3;
+        if (reg==0x104) {
+            if (command==1 && ((ldl_le_p(r)>>14)&3)!=1) {
+                rx->pending_edge=2;
+                timer_mod(rx->edge,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+100000);
+            } else if (command!=1) timer_del(rx->edge);
+        }
+        if (command==0) value |= 2u<<14;
+    } else if (reg==0x108) {
+        value=ldl_le_p(r)&~value;
+    } else if (reg!=0x10c && reg!=0) {
+        return false;
+    }
+    stl_le_p(r,value);
+    if (rx->reports++<32)
+        fprintf(stderr,"SENSOR link=%u off=%x now=%x ns=%" PRId64 "\n",
+                index,reg,value,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    sensor_rx_update(rx);
+    return true;
+}
+// IRQ199, 1002 0xa6150. The guest ISR fans out to the statistics
+// consumers (0x3a29f0), including AE/AWB and the associated write windows.
+// This models window timing; it does not invent scene statistics.
+static qemu_irq sensor_stat_irq;
+static unsigned stat_reports;
+static void sensor_stat_update(void)
+{
+    uint8_t *r=sensor_regs->bytes;
+    uint32_t pending=0;
+    for (int i=0;i<2;i++) {
+        uint8_t *af=r+0x22000+i*0x2000;
+        pending|=ldl_le_p(af+8)&ldl_le_p(af+12)&1;
+    }
+    for (int i=0;i<4;i++) {
+        uint8_t *a=r+0x26000+i*0x100;
+        pending|=ldl_le_p(a+0xc0)&ldl_le_p(a+0xc4)&1;
+    }
+    for (int i=0;i<6;i++) {
+        uint8_t *a=r+0x26a00+i*0x100;
+        pending|=ldl_le_p(a+0x1c)&ldl_le_p(a+0x20)&1;
+    }
+    qemu_set_irq(sensor_stat_irq,pending!=0);
+}
+static void sensor_stat_tick(void)
+{
+    uint8_t *r=sensor_regs->bytes;
+    uint32_t active=0;
+    // Paired AF statistics windows. 0x3a1870 starts both, 0x3a13c0
+    // reports their individual bits to StatAF after IRQ199.
+    for (int i=0;i<2;i++) {
+        uint8_t *af=r+0x22000+i*0x2000;
+        if ((ldl_le_p(af)&3)==1 && (ldl_le_p(af+8)&1)) {
+            stl_le_p(af+12,ldl_le_p(af+12)|1);
+            active|=1u<<(10+i);
+        }
+    }
+    for (int i=0;i<4;i++) {
+        uint8_t *a=r+0x26000+i*0x100;
+        if ((ldl_le_p(a)&3)==1 && (ldl_le_p(a+0xc0)&1)) {
+            stl_le_p(a+0xc4,ldl_le_p(a+0xc4)|1);
+            active|=1u<<i;
+        }
+    }
+    for (int i=0;i<6;i++) {
+        uint8_t *a=r+0x26a00+i*0x100;
+        if ((ldl_le_p(a)&3)==1 && (ldl_le_p(a+0x1c)&1)) {
+            stl_le_p(a+0x20,ldl_le_p(a+0x20)|1);
+            active|=1u<<(4+i);
+        }
+    }
+    if (active && stat_reports++<42)
+        fprintf(stderr,"SENSOR stat=%x ns=%" PRId64 "\n",active,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    sensor_stat_update();
+}
+
+static bool sensor_stat_write(unsigned offset,uint32_t value)
+{
+    unsigned reg=offset&255;
+    bool ae=offset>=0x26000 && offset<0x26400;
+    bool pw=offset>=0x26a00 && offset<0x27000;
+    uint8_t *r=sensor_regs->bytes+offset;
+    // 0x3a0fcc requires idle (2) before 0xb5f30 can start an AE/AWB window.
+    bool af=offset==0x22000 || offset==0x24000;
+    if ((af || (ae && !reg)) && !(value&3)) value|=2;
+    if ((ae && reg==0xc4) || (pw && reg==0x20) || offset==0x2200c ||
+        offset==0x2400c || offset==0x27314 || offset==0x27414 ||
+        (offset>=0x26600 && offset<0x26a00 && reg==8)) {
+        stl_le_p(r,ldl_le_p(r)&~value);
+    } else if (af || offset==0x22008 || offset==0x24008 || (ae && (reg==0xc0 || !reg)) || (pw && (reg==0x1c || !reg))) {
+        stl_le_p(r,value);
+    } else return false;
+    if ((ae || pw) && stat_reports++<42)
+        fprintf(stderr,"SENSOR stat_reg=%x write=%x ns=%" PRId64 "\n",offset,value,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    sensor_stat_update();
+    return true;
+}
+// PAS window boundaries share IRQ200. The first and second groups of the
+// ISR are distinct. Only raise the second group for enabled, running lanes.
+static qemu_irq pas_irq;
+static unsigned pas_events;
+static void pas_clock(bool edge)
+{
+    unsigned active=0;
+    for (unsigned k=0;k<8;k++) {
+        uint8_t *a=sensor_regs->bytes+0x30000+k*4096;
+        unsigned enable=ldl_le_p(a+0x71c)&1;
+        if (edge && enable && (ldl_le_p(a+0x700)&3)==1)
+            stl_le_p(a+0x720,ldl_le_p(a+0x720)|1);
+        if (enable & ldl_le_p(a+0x720)) active|=1u<<k;
+    }
+    if (edge && active && pas_events++<8) fprintf(stderr,"SENSOR pas=%x\n",active);
+    qemu_set_irq(pas_irq,active!=0);
+}
+// Paired image output boundaries. The callback at 0xa5650 acknowledges
+// both pending words together through INTID 190.
+static qemu_irq stream_irq;
+static void stream_clock(bool edge)
+{
+    uint8_t *r=sensor_regs->bytes;
+    unsigned pending=0;
+    static unsigned events;
+    for(unsigned i=0;i<2;i++) {
+        uint8_t *a=r+0x109000+0x800*i;
+        unsigned mask=ldl_le_p(a+0x10c)&1;
+        if (edge && mask && (ldl_le_p(a)&3)==1)
+            stl_le_p(a+0x110,ldl_le_p(a+0x110)|1);
+        pending|=(ldl_le_p(a+0x110)&mask)<<i;
+    }
+    // IRQ190 second group 0xa56e0..0xa586c, completion bit only.
+    for (unsigned i=0;i<10;i++) {
+        uint8_t *a=r+0x10c800+0x100*i;
+        unsigned mask=ldl_le_p(a+0x10)&1;
+        if (edge && mask && (ldl_le_p(a)&3)==1)
+            stl_le_p(a+0x14,ldl_le_p(a+0x14)|1);
+        pending|=(ldl_le_p(a+0x14)&mask)<<(i+2);
+    }
+    if (edge && pending && events++<8)
+        fprintf(stderr,"SENSOR pair=%x\n",pending);
+    qemu_set_irq(stream_irq,pending!=0);
+}
+// LDCHA sequencing only. A grid generator is not implemented. Keep all
+// outputs in guest DDR, never dereference any address supplied by the guest.
+static qemu_irq ldc_irq;
+static QEMUTimer *ldc_timer;
+static void ldc_boundary(void *opaque)
+{
+    uint8_t *r=opaque;
+    stl_le_p(r+0x800,0);
+    qemu_irq_pulse(ldc_irq);
+    fprintf(stderr,"SENSOR ldc irq380\n");
+}
+static void ldc_command(FP2Bank *b, unsigned offset,uint32_t val)
+{
+    uint8_t *r=b->bytes+0x10000;
+    if (offset==0x808 || offset==0x928) {
+        if (val&1) timer_del(ldc_timer);
+    } else if (offset==0x800 && (val&1) && (ldl_le_p(r+0x300)&1)) {
+        uint64_t addr=((uint64_t)((ldl_le_p(r+0x98)>>12)&255)<<28) |
+                      (ldl_le_p(r+0x314)&0xfffffff);
+        uint32_t total=ldl_le_p(r+0x310)&0xffffff;
+        if (total && addr>=0x400000000ULL && addr+total<=0x4c0000000ULL)
+            timer_mod(ldc_timer,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+1000000);
+    }
+}
+static unsigned sensor_reports;
+
+static void sensor_lines_update(void)
+{
+    const uint8_t *r=sensor_regs->bytes;
+    uint32_t sg=ldl_le_p(r+0x160)&ldl_le_p(r+0x164);
+    uint32_t input=ldl_le_p(r+0xf8)&ldl_le_p(r+0x100);
+    uint32_t local=0;
+    for (unsigned i=0;i<4;i++) {
+        unsigned base=0x800+i*0x100;
+        local|=ldl_le_p(r+base+4)&ldl_le_p(r+base+8);
+    }
+    for (unsigned i=0;i<8;i++) {
+        uint8_t *a=sensor_regs->bytes+0x5800+256*i;
+        local|=ldl_le_p(a+4)&ldl_le_p(a+8)&16;
+    }
+    qemu_set_irq(sensor_lines[0],local!=0);
+    qemu_set_irq(sensor_lines[1],(sg&0x01010101)!=0 || (input&1));
+    qemu_set_irq(sensor_lines[2],(sg&0x10101010)!=0);
+}
+
+static void sensor_sync_tick(void *opaque)
+{
+    FP2SensorSync *s=opaque;
+    uint8_t *r=sensor_regs->bytes;
+    if (!s->active) return;
+    // Two independently enabled comparator groups per SG. Their physical
+    // line positions and source clock are not calibrated. Do not raise
+    // the local fault IRQ or any capture/DMA-complete events.
+    uint32_t bit=1u<<((s->index*8)+(s->second?4:0));
+    uint32_t enabled=ldl_le_p(r+0x160);
+    if (enabled&bit) {
+        stl_le_p(r+0x164,ldl_le_p(r+0x164)|bit);
+        sensor_lines_update();
+    }
+    if (!s->index && s->second) {
+        // The first receiver group is connected to IRQ181. Its ISR at
+        // 0x39d70c reports a boundary separately from the SG comparators.
+        if (getenv("FP2_BOUNDARY") && (ldl_le_p(r+0xf8)&1) &&
+            ((ldl_le_p(r+0x1504)>>14)&3)==1 &&
+            ((ldl_le_p(r+0x1904)>>14)&3)==1) {
+            stl_le_p(r+0x100,ldl_le_p(r+0x100)|1);
+            sensor_lines_update();
+        }
+        // The IRQ180 handler at 0xa4cdc passes the eight enabled bit-4
+        // events to 0x398ed0. Each is a separate image receiver channel.
+        if (getenv("FP2_IMGRX")) {
+            unsigned arrived=0;
+            for (unsigned i=0;i<8;i++) {
+                uint8_t *a=r+0x5800+256*i;
+                // External sync mode can be armed by the per-lane mask.
+                if ((ldl_le_p(a+4)&16) && sensor_sync[1].active && ((ldl_le_p(r+0x1504)>>14)&3)==1) {
+                    stl_le_p(a+8,ldl_le_p(a+8)|16);
+                    arrived|=1u<<i;
+                }
+            }
+            static unsigned logged;
+            if (arrived && logged++<8)
+                fprintf(stderr,"SENSOR image=%x\n",arrived);
+            sensor_lines_update();
+        }
+        // IM_B2R stays armed while the live-view pipeline is streaming.
+        // Each SG frame supplies another input edge, even when there was
+        // no new write to START. The original UI waits for the next frame
+        // after leaving a menu or switching STILL/CINE (1002 +0x573b10).
+        // b2r_launch checks RUN and the guest mask; no DMA data is injected.
+        if (b2r_bank) {
+            for (unsigned i=0; i<ARRAY_SIZE(b2r_pipe); i++) {
+                b2r_launch(&b2r_pipe[i]);
+                tdnr_update(i,true);
+            }
+        }
+        sensor_stat_tick();
+        pas_clock(true);
+        stream_clock(true);
+        r2y_update(0,true);
+        r2y_update(1,true);
+    }
+    if (s->ticks++<6) {
+        fprintf(stderr,"SENSOR phase=%x enable=%x ns=%" PRId64 "\n",
+                bit,enabled,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
+    s->second=!s->second;
+    timer_mod(s->timer,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+sensor_phase_ns());
+}
+
+static bool sensor_write(FP2Bank *bank,hwaddr offset,uint64_t value,unsigned size)
+{
+    if (bank!=sensor_regs || size!=4) return false;
+    uint8_t *r=bank->bytes;
+    if (offset>=0x10c800 && offset<0x10d200 &&
+        ((offset&255)==0x10 || (offset&255)==0x14)) {
+        uint8_t *a=bank->bytes+offset;
+        if ((offset&255)==0x14) value=ldl_le_p(a)&~value;
+        stl_le_p(a,value);
+        stream_clock(false);
+        return true;
+    }
+    if (getenv("FP2_IMGRX") && offset>=0x5800 && offset<0x6000 && (offset&255)<=8) {
+        uint8_t *a=bank->bytes+offset;
+        if ((offset&255)==8) value=ldl_le_p(a)&~value;
+        if (!(offset&255) && !(value&3)) value|=2;
+        stl_le_p(a,value);
+        sensor_lines_update();
+        return true;
+    }
+    if ((offset>=0x2c00 && offset<0x3000 && (offset&255)==8) ||
+        (offset>=0x4000 && offset<0x5200 && (offset&255)==8) ||
+        (offset>=0x6000 && offset<0x6200 && (offset&255)==8) ||
+        (offset>=0x7000 && offset<0x7800 && (offset&255)==0x20)) {
+        uint8_t *a=bank->bytes+offset;
+        stl_le_p(a,ldl_le_p(a)&~value);
+        return true;
+    }
+    if (offset>=0x3000 && offset<0x3800 && (offset&0x1ff)==0xa8) {
+        uint8_t *a=bank->bytes+offset;
+        stl_le_p(a,ldl_le_p(a)&~value);
+        return true;
+    }
+    if (offset==0x109110 || offset==0x109910 || offset==0x10910c || offset==0x10990c) {
+        uint8_t *a=bank->bytes+offset;
+        if ((offset&255)==0x10) value=ldl_le_p(a)&~value;
+        stl_le_p(a,value);
+        stream_clock(false);
+        return true;
+    }
+    if (offset>=0x30000 && offset<0x38000) {
+        uint8_t *a=bank->bytes+offset;
+        switch(offset&0xfff) {
+        case 0x700: if (!(value&3)) value|=2; break;
+        case 0x720: case 0x914: case 0x1c: value=ldl_le_p(a)&~value; break;
+        case 0x71c: case 0x910: break;
+        default:return false;
+        }
+        stl_le_p(a,value);
+        pas_clock(false);
+        return true;
+    }
+    if (offset>=0x22000 && offset<0x27500) return sensor_stat_write(offset,value);
+    if (offset>=0x1400 && offset<0x1c00) return sensor_rx_write(offset,value);
+    bool channel=offset>=0x800 && offset<0xc00;
+    unsigned reg=offset&255;
+    if (channel && !reg) {
+        FP2SensorSync *s=&sensor_sync[(offset-0x800)>>8];
+        unsigned command=value&3;
+        if (command==3) return false;
+        bool enable=command==1;
+        if (s->active!=enable) {
+            s->active=enable;
+            // A receiver may remain armed across a change of SG mode.
+            // Restart the link clock when its input clock returns.
+            if (!s->index) for (unsigned k=0;k<2;k++) {
+                FP2LinkRx *rx=&sensor_rx[k];
+                timer_del(rx->edge);
+                if (enable && ((ldl_le_p(r+0x1504+0x400*k)>>14)&3)==1) {
+                    rx->pending_edge=2;
+                    timer_mod(rx->edge,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+1000000);
+                }
+            }
+            s->second=false;
+            if (enable) {
+                timer_mod(s->timer,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+100000);
+            } else {
+                timer_del(s->timer);
+            }
+        }
+        stl_le_p(r+offset,(value&~3u)|(enable?1u:2u));
+        fprintf(stderr,"SG %u command=%u\n",s->index,command);
+        if (sensor_reports++<50) {
+            fprintf(stderr,"SENSOR sg=%u cmd=%u en=%x local=%x timing=%x/%x ns=%" PRId64 "\n",
+                    s->index,command,ldl_le_p(r+0x160),ldl_le_p(r+offset+4),
+                    ldl_le_p(r+offset+0x18),ldl_le_p(r+offset+0x20),
+                    qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+        }
+        return true;
+    }
+    if (offset==0x164 || (channel && reg==8) || offset==0x100 ||
+        offset==0x104 || offset==0x1a0) {
+        stl_le_p(r+offset,ldl_le_p(r+offset)&~(uint32_t)value);
+    } else if (offset==0x160 || (channel && reg==4)) {
+        stl_le_p(r+offset,value);
+    } else {
+        return false;
+    }
+    if (sensor_reports++<50)
+        fprintf(stderr,"SENSOR reg=%x write=%x\n",(unsigned)offset,(unsigned)value);
+    sensor_lines_update();
+    return true;
+}
+
+static void sensor_init(DeviceState *ic,FP2Bank *bank)
+{
+    if (!getenv("FP2_SENSOR")) return;
+    sensor_regs=bank;
+    if (getenv("FP2_IMGRX"))
+        for (unsigned i=0;i<8;i++) stl_le_p(bank->bytes+0x5800+i*256,2);
+    for(unsigned i=0;i<4;i++) stl_le_p(bank->bytes+0x3000+i*512,2);
+    if (getenv("FP2_SYNC30")) sync_half_ns=16666667;
+    stl_le_p(bank->bytes+0x22000,2);
+    stl_le_p(bank->bytes+0x24000,2);
+    static const unsigned idle[]={0x2a00,0x2b00,0x2c00,0x2d00,0x2e00,0x2f00,
+        0x4000,0x4100,0x4400,0x4500,0x4800,0x4900,0x4c00,0x4d00,0x5000,0x5100,
+        0x6000,0x6100,0xe800,0xe900,0xea00,0xeb00,0x26400,0x26500};
+    for(unsigned i=0;i<ARRAY_SIZE(idle);i++) stl_le_p(bank->bytes+idle[i],2);
+    for(unsigned i=0;i<8;i++) {
+        stl_le_p(bank->bytes+0x7000+256*i,2);
+        stl_le_p(bank->bytes+0x7800+2048*i,2);
+    }
+    stream_irq=qdev_get_gpio_in(ic,190-32);
+    pas_irq=qdev_get_gpio_in(ic,200-32);
+    for(unsigned i=0;i<8;i++) stl_le_p(bank->bytes+0x30700+i*4096,2);
+    sensor_stat_irq=qdev_get_gpio_in(ic,199-32);
+    for (unsigned i=0;i<4;i++) stl_le_p(bank->bytes+0x26000+0x100*i,2);
+    for (unsigned i=0;i<5;i++) sensor_lines[i]=qdev_get_gpio_in(ic,180+i-32);
+    for (unsigned i=0;i<2;i++) {
+        FP2LinkRx *rx=&sensor_rx[i];
+        rx->index=i;
+        rx->edge=timer_new_ns(QEMU_CLOCK_VIRTUAL,sensor_rx_edge,rx);
+        stl_le_p(bank->bytes+0x1504+i*0x400,2u<<14);
+        stl_le_p(bank->bytes+0x1604+i*0x400,2u<<14);
+    }
+    for (unsigned i=0;i<4;i++) {
+        FP2SensorSync *s=&sensor_sync[i];
+        s->index=i;
+        s->timer=timer_new_ns(QEMU_CLOCK_VIRTUAL,sensor_sync_tick,s);
+    }
+}
