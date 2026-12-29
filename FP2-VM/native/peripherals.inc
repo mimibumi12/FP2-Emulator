@@ -39,6 +39,23 @@ static int key_fd=-1, ack_fd=-1;
 static bool studio_ready;
 static int64_t input_due, scanout_at, settle_ns;
 static int64_t repeat_due;
+static uint32_t button_mask;
+static int64_t press_end, fast_due;
+
+// 1.01 exposes separate debounced and last-dispatched states. Release
+// after debounce and allow both state machines to reset before the next
+// press. Ignore the latched CINE bit and unrelated controls.
+static uint32_t button_state(unsigned offset)
+{
+    const uint8_t *ram=memory_region_get_ram_ptr(linux_ddr);
+    return ldl_le_p(ram+offset);
+}
+
+static bool button_released(void)
+{
+    return linux_ddr && !(button_state(0x1748cb18)&button_mask) &&
+           !(button_state(0x174f51a0)&button_mask);
+}
 typedef enum { SINGLE, VERTICAL, MENU_KEY, REAR, FRONT } RepeatGroup;
 static RepeatGroup repeat_group;
 static RepeatGroup control_group(char code)
@@ -56,15 +73,20 @@ static RepeatGroup control_group(char code)
 // still releases disabled keys and moves at the end of a list.
 static void key_scanout(int64_t now)
 {
-    if (!scanout_at || now<scanout_at+30000000) return;
-    if (repeat_group==REAR || repeat_group==FRONT) {
+    bool dial=repeat_group==REAR || repeat_group==FRONT;
+    if (!scanout_at || now<scanout_at+(dial?10000000:30000000)) return;
+    if (dial) {
         repeat_due=MIN(input_due,now);
         input_due=MIN(input_due,MAX(scanout_at+165000000,repeat_due));
     } else {
         input_due=MIN(input_due,MAX(scanout_at+250000000,now+settle_ns));
         repeat_due=input_due;
-        if (repeat_group==MENU_KEY) repeat_due=MIN(input_due,now+100000000);
-        if (repeat_group==VERTICAL) repeat_due=MIN(input_due,now+15000000);
+        if (repeat_group==MENU_KEY) repeat_due=MIN(input_due,now+60000000);
+        if (repeat_group==VERTICAL) repeat_due=MIN(input_due,now+6000000);
+        if (button_mask) {
+            fast_due=now+(repeat_group==MENU_KEY?105000000:
+                         button_mask==1?145000000:55000000);
+        }
     }
     scanout_at=0;
 }
@@ -108,10 +130,29 @@ static void key_event(void *opaque)
     if (key_fd>=0) settings_tick();
     qr_tick(now);
     if (ack_fd>=0) check_viewfinder(now);
+    if (virtual_keys && button_mask && now<press_end &&
+        !(linux_ddr && (button_state(0x1748cb18)&button_mask))) {
+        timer_mod(key_timer,MIN(now+3000000,press_end));
+        return;
+    }
+    if (!virtual_keys && fast_due && now>=fast_due && button_released()) {
+        // Only the main menu can relax the transition guard. Dialogs,
+        // live view and other firmware layouts keep the usual timeout.
+        if (button_state(0x174f5168)==0xd347f2e0 &&
+            button_state(0x1703f1bc)==3) {
+            repeat_due=input_due=now;
+        }
+        fast_due=0;
+    }
+    if (!virtual_keys && button_mask && now<press_end+120000000 &&
+        !button_released()) {
+        timer_mod(key_timer,now+4000000);
+        return;
+    }
     // Leave time for the new page to finish installing its key handler. Do not
     // require a frame for a disabled option or a key at the end of a list.
     if (!virtual_keys && now<repeat_due) {
-        timer_mod(key_timer,MIN(now+10000000,repeat_due));
+        timer_mod(key_timer,MIN(now+4000000,repeat_due));
         return;
     }
     char pin=0;
@@ -129,6 +170,7 @@ static void key_event(void *opaque)
                 return;
             }
             repeat_group=group;
+            fast_due=button_mask=0;
             next_key++;
             if (ch && strchr("LRUD",ch)) {
                 // A fast spin advances a hardware counter between scans.
@@ -149,7 +191,7 @@ static void key_event(void *opaque)
                     // page can take longer than the old fixed 165 ms.
                     repeat_due=input_due=now+(repeat_group==FRONT?420000000:220000000);
                 }
-                timer_mod(key_timer,now+(ack_fd>=0?115000000:165000000));
+                timer_mod(key_timer,now+(ack_fd>=0?62000000:165000000));
                 return;
             }
             key_consumed();
@@ -177,7 +219,7 @@ static void key_event(void *opaque)
     }
     if (virtual_keys) {
         virtual_keys=0;
-        int64_t gap=repeat_group==VERTICAL?50000000:135000000;
+        int64_t gap=button_mask?12000000:135000000;
         if (key_fd>=0) timer_mod(key_timer,now+(ack_fd>=0?gap:155000000));
         else if (key_seq[next_key]) timer_mod(key_timer,now+1500000000);
     } else {
@@ -192,8 +234,12 @@ static void key_event(void *opaque)
             bool navigation=pin=='5' || pin=='6' || pin=='8' || pin=='2';
             settle_ns=pin=='2'?280000000:(navigation?185000000:95000000);
             repeat_due=input_due=now+(navigation?540000000:420000000);
+            static const uint32_t masks[16]={[2]=64,[3]=8,[4]=16,[5]=4,[6]=2,[8]=1};
+            button_mask=masks[n];
+            press_end=now+115000000;
         }
-        timer_mod(key_timer,now+(ack_fd>=0?115000000:135000000));
+        int64_t hold=button_mask?30000000:115000000;
+        timer_mod(key_timer,now+(ack_fd>=0?hold:135000000));
     }
     fprintf(stderr,"BUTTON %" PRId64 " %04x\n",now,(unsigned)virtual_keys);
 }
@@ -438,6 +484,10 @@ static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned siz
             timer_mod(adc_done,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+100000);
         if (offset==12 && !(value&14)) qemu_irq_lower(bank->irq);
     }
+    // A disconnected DWC3 has no in-flight transfers at device reset.
+    if (bank->base==0x19880000 && offset==0xc704 && size==4) {
+        value &= ~(1u<<30);  // DCTL.CSFTRST self-clears
+    }
     if (bank->base==0x19810000 && offset==16 && size==4 && getenv("FP2_PHY")) {
         emmc_phy_write(bank,value);
         bank_event(bank,offset,size,true,value);
@@ -596,6 +646,17 @@ static void fp_devices(DeviceState *ic)
         }
         if (getenv("FP2_USB")) {
             fp_bank("usb-wrapper",0x1ba60000,0x20000);
+            // FP2 1.01 DT /soc/usb31@19880000/dwc3@19880000, peripheral mode.
+            // No cable or host attached. Model only the controller probe.
+            FP2Bank *dwc=fp_bank("dwc3-peripheral",0x19880000,0x10000);
+            // GSNPSID and GCTL reset values from QEMU hw/usb/hcd-dwc3.c.
+            // Endpoint counts and PHY type are modelling assumptions.
+            stl_le_p(dwc->bytes+0xc120,0x5533330a);
+            stl_le_p(dwc->bytes+0xc110,0x30c13004);
+            stl_le_p(dwc->bytes+0xc140,0);  // device
+            stl_le_p(dwc->bytes+0xc144,1u<<15);  // one IRQ
+            stl_le_p(dwc->bytes+0xc14c,(8u<<12)|(4u<<18)|1u|(1u<<2));
+            stl_le_p(dwc->bytes+0xc70c,1u<<22);  // DEVCTRLHLT
         }
         if (getenv("FP2_PANEL")) {
             if (!getenv("FP2_COPY")) fp_bank("idmac",0x164d0000,0x1000);

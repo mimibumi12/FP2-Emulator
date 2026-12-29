@@ -19,7 +19,8 @@ static bool settings_valid(const uint8_t *p)
 static void settings_tick(void)
 {
     static bool attached, disabled;
-    static uint8_t saved[FP2_ATTR_SIZE];
+    static uint8_t saved[FP2_ATTR_SIZE], pending[FP2_ATTR_SIZE];
+    static bool have_pending;
     if (disabled || !panel_ddr || !linux_ddr) return;
     const uint8_t *control=memory_region_get_ram_ptr(linux_ddr);
     if (ldq_le_p(control+0x174f43b8)!=0x400d00c00ULL) return;
@@ -43,9 +44,21 @@ static void settings_tick(void)
         attached=true;
         return;
     }
-    if (!memcmp(saved,attr,sizeof(saved))) return;
-    // Atomic publication inside the worker's private temporary directory.
-    if (g_file_set_contents("settings.out",(const char *)attr,sizeof(saved),NULL)) {
-        memcpy(saved,attr,sizeof(saved));
+    // A vCPU can continue updating attributes while the I/O thread is
+    // publishing them. Observe an unchanged snapshot on two separate ticks.
+    // Publish and acknowledge exactly the same bytes, never re-read guest
+    // memory after the potentially blocking filesystem call.
+    if (!memcmp(saved,attr,sizeof(saved))) {
+        have_pending=false;
+        return;
+    }
+    if (!have_pending || memcmp(pending,attr,sizeof(pending))) {
+        memcpy(pending,attr,sizeof(pending));
+        have_pending=settings_valid(pending);
+        return;
+    }
+    if (g_file_set_contents("settings.out",(const char *)pending,sizeof(pending),NULL)) {
+        memcpy(saved,pending,sizeof(saved));
+        have_pending=false;
     }
 }

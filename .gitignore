@@ -44,6 +44,11 @@ node_modules/
 !/.checks/studio-1.1/pack.py
 !/.checks/studio-1.1/source.py
 !/.checks/studio-1.1/guide.txt
+!/.checks/studio-1.2/
+/.checks/studio-1.2/*
+!/.checks/studio-1.2/pack.py
+!/.checks/studio-1.2/source.py
+!/.checks/studio-1.2/guide.txt
 !/.checks/packed.zwcrqG/
 /.checks/packed.zwcrqG/*
 !/.checks/packed.zwcrqG/build-ffmpeg.sh

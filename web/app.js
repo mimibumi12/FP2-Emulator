@@ -1,3 +1,4 @@
+import {createPowerDisplay} from './power.js'
 import {createMedia} from './card.js'
 import {createFirmware} from './firmware.js'
 import {unlock,sound} from './mechanics.js'
@@ -117,6 +118,19 @@ function mountScreen(root){
  rest=T.MathUtils.degToRad(data.tilt);ratio=data.linkSweep/90
  hinge.fromArray(data.hinge);link.fromArray(data.link)
  pinAtRest.copy(pinAt(rest));glass.copy(point).addScaledVector(normal,.00004)
+ // The original glass mesh sits under the display. A single cover above
+ // both the active LCD and the bezel keeps reflected light continuous.
+ const cover=new T.Mesh(node.geometry,new T.MeshStandardMaterial({
+  color:0x030405,metalness:0,roughness:.36,envMapIntensity:.35,
+  transparent:true,opacity:.31,depthWrite:false,premultipliedAlpha:true,
+  blending:T.CustomBlending,blendSrc:T.OneMinusDstColorFactor,blendDst:T.OneFactor,
+  blendSrcAlpha:T.ZeroFactor,blendDstAlpha:T.OneFactor,
+  polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-4
+ }))
+ cover.position.copy(node.position).addScaledVector(normal,.00009)
+ cover.renderOrder=1
+ joint.add(cover)
+ node.material=new T.MeshBasicMaterial({color:0x060709,toneMapped:false})
  root.add(panel,support)
  panel.add(joint,root.getObjectByName('LCD_frame'))
  support.add(root.getObjectByName('LCD_support'))
@@ -146,6 +160,9 @@ function frameBody(){
   height*(-(y0+y1)*(1-focus)/4+(1-scale)/2),width*scale,height*scale)
 }
 const directions=['RIGHT','UP','LEFT','DOWN']
+// A dial press can still turn into a drag. Confirmation, capture and switches
+// remain release actions. The dedicated keys own the gesture from down to up.
+const directKeys=new Set(['MENU','QS','MODE','COLOR','DISPLAY'])
 const keyName=name=>directions.includes(name)?'DIAL_REAR':name
 const dirAxis={UP:[1,0,0],DOWN:[-1,0,0],LEFT:[0,-1,0],RIGHT:[0,1,0]}
 const faceDisplay={MENU:'菜单 / 返回',QS:'快速设置',COLOR:'色彩',MODE:'模式',PLAY:'回放',DISPLAY:'显示',AEL:'曝光锁定',POWER:'电源',DIAL_REAR:'方向 / 确认',DIAL_TOP:'前拨轮',SHUTTER:'快门',REC:'录制',MODE_SWITCH:'拍摄切换',LENS_RELEASE:'镜头释放'}
@@ -199,7 +216,6 @@ function assemble(root){
   if(o.isMesh){
    o.frustumCulled=true
    const mat=o.material
-   if(mat.name.startsWith('LCD')){mat.roughness=.31;mat.envMapIntensity=.23}
    if(mat.name.startsWith('Keys'))mat.roughness=.48
    if(mat.name.startsWith('Printed'))mat.envMapIntensity=.46
    if(mat.name==='Printed panels')mat.roughness=.69
@@ -288,6 +304,7 @@ function drawHints(){
   marker(name,xy)
  })
 }
+const powerDisplay=createPowerDisplay(lcd,screenMat,()=>dirty=true)
 let last=performance.now()
 function tick(now){
  const delta=Math.min(.1,(now-last)/1000);last=now
@@ -306,6 +323,7 @@ function tick(now){
   j.quaternion.setFromAxisAngle(p.normal,p.angle)
   if(p.tilt && p.amount)j.quaternion.multiply(new T.Quaternion().setFromAxisAngle(p.tilt,.048*p.amount))
  }
+ powerDisplay.update(now,focus>=.96)
  if(dirty||press){
   for(const child of model.children)if(child!==lcd)child.visible=focus<.96
   document.body.classList.toggle('large',focus>.28||zoom>1.18)
@@ -424,6 +442,7 @@ async function post(path,body=''){
 function transmit(code){
  if(!['running','starting'].includes(state)||transition){toast('请先打开电源');return}
  if(pending.length>=24){toast('按键过快，请稍后再试');return}
+ powerDisplay.reveal()
  pending+=code
  if(state==='starting')toast('按键已排队，等待固件启动',1400)
  if(sending)return true
@@ -450,6 +469,8 @@ function transmit(code){
  return true
 }
 function indicate(s){
+ if(s==='error')powerDisplay.finish()
+ if(!state&&s==='starting')powerDisplay.start('on')
  state=s;document.body.dataset.state=s
  $('#state').textContent=({starting:'正在启动',running:'运行中',stopped:'已关机',error:'连接异常'})[s]||'等待连接'
  $('#power').title=s==='stopped'||s==='error'?'开机':'关机'
@@ -468,10 +489,12 @@ async function power(force,id){
  }
  if(transition)return
  const path=id?'firmware':force||state==='error'?'restart':state==='stopped'?'start':'stop'
+ const wasLive=lastFrame!==-1
  media.reset();endShutter()
  transition=true;revision++;pending=''
  clearTimeout(pollTimer);pollRequest?.abort()
  resetScreen();indicate(path==='stop'?'stopped':'starting')
+ powerDisplay.start(path==='stop'?(wasLive?'off':'dark'):'on')
  try{
    await queue
    const r=await post(path,id)
@@ -482,8 +505,9 @@ async function power(force,id){
    indicate(result.state)
    if(result.error)toast(result.error,6000)
  }catch(e){
+   powerDisplay.finish()
    if(id)throw e
-   indicate('error');toast(e.message)
+   indicate('error');resetScreen();toast(e.message)
  }
  finally{transition=false;poll()}
 }
@@ -491,7 +515,7 @@ function action(n){
  if(!n)return
  mechanical(n)
  if(n==='POWER'){sound('switch');return power(false)}
- if(n==='PLAY')return media.playback()
+ if(n==='PLAY'){powerDisplay.reveal();return media.playback()}
  if(media.reviewing()&&media.navigate(n))return
  if(n==='REC'){
   if(!media.recording()&&state==='running'&&!media.scanning())transmit('h')
@@ -539,6 +563,7 @@ async function poll(){
     if(data.byteLength!==lcdData.byteLength)throw Error()
     lastFrame=info.frame
     feed.image.data=new Uint8Array(data);feed.needsUpdate=true
+    powerDisplay.frame()
     lcd.visible=true;dirty=true;changed=true
   }
   misses=0
@@ -601,7 +626,7 @@ function dial(which,sign){
 }
 function toggleLCD(){changeView(pose==='lcd'?'rear':'lcd')}
 canvas.addEventListener('pointerdown',e=>{
- if(e.button!==0||press)return
+ if(e.button!==0||!e.isPrimary||press)return
  canvas.focus({preventScroll:true})
  const hit=pose==='lcd'?'LCD':pointing(e.clientX,e.clientY)
  const d=keyName(hit)?.startsWith('DIAL_')?keyName(hit):''
@@ -634,6 +659,11 @@ canvas.addEventListener('pointerdown',e=>{
  canvas.setPointerCapture(e.pointerId)
  clearHover()
  if(hit==='SHUTTER')return startShutter(e)
+ if(directKeys.has(hit)){
+  press.mode='button'
+  hold=hit
+  return action(hit)
+ }
  if(hit&&hit!=='LCD'&&hit!=='POWER'&&hit!=='MODE_SWITCH'&&!d){
    hold=hit;mechanical(hit)
  }
@@ -723,7 +753,15 @@ $('#fullscreen').onclick=()=>{
  else if(document.fullscreenElement)document.exitFullscreen()
  else document.documentElement.requestFullscreen()
 }
-document.querySelectorAll('[data-key]').forEach(el=>el.onclick=()=>{unlock();sound('down');sound('up',.046);action(el.dataset.key)})
+document.querySelectorAll('[data-key]').forEach(el=>{
+ const key=el.dataset.key
+ const activate=()=>{unlock();sound('down');sound('up',.046);action(key)}
+ if(key!=='OK')el.onpointerdown=e=>{
+  if(e.button===0&&e.isPrimary)activate()
+ }
+ // Keyboard and assistive activations have no preceding pointer press.
+ el.onclick=e=>{if(key==='OK'||e.detail===0)activate()}
+})
 $('#guide').onclick=guide
 $('#help').onclick=help;$('#dismiss').onclick=help
 dialog.addEventListener('click',e=>{const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close()})

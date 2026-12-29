@@ -35,6 +35,31 @@ PARTS = {
     'FOCUS': ([(4780,4788)], [65.9,25.05,23.15], BACK,.55),
     'LENS_RELEASE': ([(3443,3456)], [28.98,-25.19,-18.45], FRONT,.75),
 }
+# Stationary STEP faces only. Keep the moving REC cap, mount steel and
+# fasteners on their original materials.
+REC_WELL = [4320,4321,4322,4329,4330,4331]
+REC_FLOOR = [4323]
+MOUNT_COLLAR = [1649,1650,1652,1653,1654,3382,3463,3464,3465,3466,3467,
+                3967,3968,3969,3971]
+# End returns of the stationary front dial trim (same finish as face 2119).
+DIAL_RETURNS = [3365,3369]
+
+def coat_ring(xyz,normals,record):
+    """Unroll the cylindrical walls and fillets without stretching the grain."""
+    x,y,z=(xyz/SCALE+CENTER).T
+    if record:
+        a,b,height,turns=x-28.4,z+6.8,y,2
+        tangent=np.stack([-b,np.zeros_like(a),a],axis=1)
+    else:
+        a,b,height,turns=x,y,z,13
+        tangent=np.stack([-b,a,np.zeros_like(a)],axis=1)
+    # Integer repeats at approximately 16 mm per tile. Split only vertices
+    # shared by triangles on opposite sides of the angular seam.
+    angle=np.arctan2(b,a)/(2*np.pi)
+    tangent*=np.sign(SCALE)
+    tangent-=normals*np.sum(normals*tangent,axis=1)[:,None]
+    tangent/=np.linalg.norm(tangent,axis=1)[:,None]
+    return angle*turns,(np.hypot(a,b)+height)/16,turns,np.c_[tangent,np.ones(len(a))]
 def read_glb(blob):
     sig, version, size, length, kind = struct.unpack_from('<4sIII4s',blob)
     assert sig==b'glTF' and version==2 and size==len(blob) and kind==b'JSON'
@@ -199,6 +224,39 @@ def main():
     for p in primitives:
         count=len(triangles(p))
         ids_here=face_id[cursor:cursor+count]
+        for record,faces in ((True,REC_WELL),(True,REC_FLOOR),(False,MOUNT_COLLAR)):
+            mask=np.isin(ids_here,faces)
+            if not mask.any():continue
+            assert p['material'] in (0,2,3)
+            assert not lookup[ids_here[mask]].any()
+            tri=triangles(p)[mask]
+            used,index=np.unique(tri.ravel(),return_inverse=True)
+            xyz,normal=[attr(g,b,p['attributes'][field])[used] for field in ('POSITION','NORMAL')]
+            if faces is REC_FLOOR:
+                # Match the flat top panel exactly, without radial stretching.
+                j=np.arange(len(used))
+                uv=(xyz/SCALE+CENTER)[:,[0,2]]/[16,-16]
+                tangent=np.tile([-1,0,0,1],(len(used),1))
+            else:
+                u,v,turns,tangent=coat_ring(xyz,normal,record)
+                a=u[index].reshape(-1,3)
+                seam=(np.ptp(a,axis=1)[:,None]>turns/2)&(a<0)
+                packed,index=np.unique(index+len(used)*seam.ravel(),return_inverse=True)
+                j=packed%len(used)
+                uv=np.c_[u[j]+turns*(packed//len(used)),v[j]]
+            fields=dict(POSITION=write_attr(xyz[j],pos=True),NORMAL=write_attr(normal[j]),
+                        TEXCOORD_0=write_attr(uv.astype('<f4')),TANGENT=write_attr(tangent[j].astype('<f4')))
+            groups[0].append(dict(material=0,attributes=fields,indices=write_attr(index,True)))
+        trim=np.isin(ids_here,DIAL_RETURNS)
+        if trim.any():
+            assert p['material']==0 and not lookup[ids_here[trim]].any()
+            attrs={name:p['attributes'][name] for name in ('POSITION','NORMAL')}
+            split(dict(p,material=2,attributes=attrs),lookup[ids_here[trim]],triangles(p)[trim])
+        mask=trim|np.isin(ids_here,REC_WELL+REC_FLOOR+MOUNT_COLLAR)
+        if mask.any():
+            split(p,lookup[ids_here[~mask]],triangles(p)[~mask])
+            cursor+=count
+            continue
         if p['material'] in (14,15):
             materials=np.full(count,p['material'])
             materials[np.isin(ids_here,[4283,1655,838,4770,4761,4019])]=shell

@@ -2,6 +2,7 @@
 import hashlib
 from pathlib import Path
 import struct
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -69,6 +70,13 @@ class StudioStorage(unittest.TestCase):
         third = Session(self.profile)
         self.addCleanup(third.close)
         self.assertEqual(third.profile,self.profile)
+
+    def test_guest_write_during_save(self):
+        (self.tmp/'settings.in').touch()
+        binary = self.tmp/'snapshot'
+        subprocess.run(['cc', '-I', ROOT/'FP2-VM/native',
+                        ROOT/'tests/settings_snapshot.c', '-o', binary], check=True)
+        subprocess.run([binary], cwd=self.tmp, check=True)
 
     def test_initramfs_identity(self):
         original = firmware.parts('1002')

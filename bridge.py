@@ -53,9 +53,11 @@ def run_worker(profile=None, media_root=None):
 
         def __init__(self, temp):
             self.keys = temp / 'input'
+            self.ack = temp / 'studio.ack'
+            self.consumed = self.submitted = 0
             self.frame = temp / 'panel.bgra'
             self.scanner = temp / 'qr.active'
-            (temp/'studio.ack').write_bytes(bytes(4))
+            self.ack.write_bytes(bytes(4))
             self.paused = self.off = False
             self.since = None
             self.settle_until = self.exposure_until = 0
@@ -76,7 +78,20 @@ def run_worker(profile=None, media_root=None):
                     self.warning.write_text(self.settings.error)
                     self.settings = None
 
+        def check_input(self):
+            # A queued sequence may take longer to consume than the grace
+            # period. Start that period at the actual last key consumption.
+            if self.consumed < self.submitted:
+                try:
+                    consumed = int.from_bytes(self.ack.read_bytes(), 'little')
+                except OSError:
+                    consumed = self.consumed
+                if consumed != self.consumed:
+                    self.consumed = consumed
+                    self.settle_until = time.monotonic() + .38
+
         def sync_clocks(self, arm, rx):
+            self.check_input()
             self.save()
             if self.since is None and self.frame.is_file():
                 self.since = time.monotonic()
@@ -102,6 +117,7 @@ def run_worker(profile=None, media_root=None):
                 if not data:
                     # A click on OK followed by closing the window can race
                     # the guest task publishing its new settings block.
+                    self.check_input()
                     while self.settings and time.monotonic() < self.settle_until:
                         time.sleep(.012)
                         self.save()
@@ -114,6 +130,7 @@ def run_worker(profile=None, media_root=None):
                 if keys:
                     with self.keys.open('ab') as f:
                         f.write(keys)
+                    self.submitted += len(keys)
                     self.settle_until = time.monotonic() + .38
                     # With dark input the stock P mode can expose for 30 s.
                     if b's' in keys:
@@ -124,7 +141,7 @@ def run_worker(profile=None, media_root=None):
 
     with redirect_stdout(sys.stderr):
         from diagnose import check
-        result = check('1002', 'app', 'menu', shift=3, live=Viewer)
+        result = check('1002', 'app', 'menu', live=Viewer)
     if result['stop'] != 'timed sample':
         raise SystemExit(f"Guest stopped: {result['stop']} at {result.get('pc')}")
 

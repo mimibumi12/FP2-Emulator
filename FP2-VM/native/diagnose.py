@@ -187,6 +187,10 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
     model='cortex-a53'+(',has_el3=off,has_el2=off' if idx else '')
     board,flags=PROFILES[profile]
     studio=getattr(live,'studio',False)
+    if studio:
+        # Lab runs one TCG thread per guest vCPU. QEMU's instruction-count
+        # clock requires single-threaded execution. Leave diagnostics intact.
+        flags=flags.replace(' PACED',' MT')
     env={k:v for k,v in os.environ.items() if not k.startswith(('FP2_','DYLD_','QEMU_'))}
     for f in flags.split():env['FP2_'+f]=pll if f=='PLL' else '1'
     if 'INPUTS' in flags and os.getenv('FP2_KEYS'):

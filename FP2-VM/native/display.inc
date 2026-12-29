@@ -2,7 +2,8 @@
 // Shadow registers by default. The optional scanout follows output 1 only.
 static uint32_t disp[0x18000/4];
 static unsigned disp_count;
-static QEMUTimer *panel_scan;
+static QEMUTimer *panel_scan, *osd_commit;
+static bool slot6_pending;
 static qemu_irq panel_line;
 static unsigned refreshes;
 static bool panel_refresh;
@@ -46,6 +47,29 @@ static void panel_present(void)
 static const unsigned panel_control[]={0x4100,0x5200,0x6100,0x7100};
 static void capture_plane(uint64_t physical, uint32_t pitch, uint32_t height);
 
+static void scan_planes(void)
+{
+    for (unsigned layer=6;layer<=7;layer++) {
+        if ((disp[panel_control[layer-4]/4]&3)!=3) continue;
+        uint32_t *regs=&disp[layer*0x400];
+        // +0x95f74/+0x95fb8 select OSD slots in bits 9:8.
+        unsigned slot=(regs[0x214/4]>>8)&3;
+        if (slot>=3) continue;
+        unsigned index=0x440/4+2*slot;
+        if (regs[index+1]!=4) continue;
+        capture_plane(0x400000000ULL+regs[index],regs[0x580/4],regs[0x400/4]>>16);
+    }
+    if (live_panel && panel_dirty) panel_present();
+}
+
+// The stock UI selects OSD6 and OSD7 as a pair. Sample the newly
+// committed buffers without raising another vblank interrupt. The regular
+// scan remains responsible for in-place writes and unpaired updates.
+static void panel_committed(void *opaque)
+{
+    if ((disp[0x5200/4]&3)==3 && !slot6_pending) scan_planes();
+}
+
 static void scan_output(void)
 {
     // 1002 +0x91410 issues start=1, +0x91720 tests running=3.
@@ -68,17 +92,7 @@ static void scan_output(void)
         if (++refreshes<=12) fprintf(stderr,"PANEL tick\n");
     }
     if (!(active&2)) return; // last boundary when stopping the output
-    for (unsigned layer=6;layer<=7;layer++) {
-        if (!(active & (1u<<(layer-4)))) continue;
-        uint32_t *regs=&disp[layer*0x400];
-        // +0x95f74/+0x95fb8 select OSD slots in bits 9:8.
-        unsigned slot=(regs[0x214/4]>>8)&3;
-        if (slot>=3) continue;
-        unsigned index=0x440/4+2*slot;
-        if (regs[index+1]!=4) continue;
-        capture_plane(0x400000000ULL+regs[index],regs[0x580/4],regs[0x400/4]>>16);
-    }
-    if (live_panel && panel_dirty) panel_present();
+    scan_planes();
     // Retain the existing nominal 60 Hz until a panel clock is measured.
     timer_mod(panel_scan,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+16666667);
 }
@@ -107,6 +121,8 @@ static void panel_init(DeviceState *ic)
         for (unsigned i=0;i<ARRAY_SIZE(panel_control);i++)
             disp[panel_control[i]/4]=2;
     panel_line=qdev_get_gpio_in(ic,141-32);
+    if (live_panel && panel_refresh && getenv("FP2_MT"))
+        osd_commit=timer_new_ns(QEMU_CLOCK_VIRTUAL,panel_committed,NULL);
     panel_scan=timer_new_ns(QEMU_CLOCK_VIRTUAL,panel_tick,NULL);
 }
 // Virtual DSI sink. Queue the payload until the guest submits a header.
@@ -175,6 +191,13 @@ static void display_write(void *opaque,hwaddr a,uint64_t val,unsigned size){
             if (refreshes<=12) fprintf(stderr,"PANEL cleared\n");
         }
         return;
+    }
+    if (osd_commit && studio_ready) {
+        if (a==0x6214) slot6_pending=true;
+        if (a==0x7214 && slot6_pending) {
+            slot6_pending=false;
+            timer_mod(osd_commit,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+250000);
+        }
     }
     disp[a/4]=val;
     if (panel_refresh) {

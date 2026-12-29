@@ -8,6 +8,7 @@ typedef struct {
     QEMUTimer *timer;
     bool active;
     bool second;
+    int64_t deadline;
     unsigned ticks;
 } FP2SensorSync;
 
@@ -23,10 +24,27 @@ static int64_t sensor_phase_ns(void)
 }
 
 static qemu_irq sensor_lines[5];
+// Keep serial receiver and processing boundaries on a periodic clock.
+// Avoid accumulating callback latency. Never replay a backlog of edges
+// after a stall, or shorten the dual-mode 62.666 + 1 ms guest deadline.
+static bool paced_sensor;
+static void sensor_next(QEMUTimer *timer, int64_t *deadline)
+{
+    int64_t now=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t phase=sensor_phase_ns();
+    int64_t margin=phase==33333333 ? 400000 : phase/4;
+    int64_t next=*deadline+phase;
+    if (!paced_sensor || next<now+phase-margin || next>now+phase)
+        next=now+phase;
+    *deadline=next;
+    timer_mod(timer,next);
+}
+
 typedef struct {
     unsigned index;
     unsigned reports;
     uint32_t pending_edge;
+    int64_t deadline;
     QEMUTimer *edge;
 } FP2LinkRx;
 static FP2LinkRx sensor_rx[2];
@@ -52,7 +70,7 @@ static void sensor_rx_edge(void *opaque)
     // boundary for the two-receiver wait at 0x3a0890. The interval is an
     // estimate. Never set interrupt flags in guest task memory.
     rx->pending_edge=event==2 ? 0x10 : 2;
-    timer_mod(rx->edge,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+sensor_phase_ns());
+    sensor_next(rx->edge,&rx->deadline);
     if (rx->reports++<32)
         fprintf(stderr,"SENSOR link=%u edge=%x mask=%x ns=%" PRId64 "\n",
                 rx->index,event,ldl_le_p(r+12),qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
@@ -77,6 +95,7 @@ static bool sensor_rx_write(hwaddr offset,uint32_t value)
         unsigned command=(value>>14)&3;
         if (reg==0x104) {
             if (command==1 && ((ldl_le_p(r)>>14)&3)!=1) {
+                rx->deadline=0;
                 rx->pending_edge=2;
                 timer_mod(rx->edge,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+100000);
             } else if (command!=1) timer_del(rx->edge);
@@ -321,7 +340,7 @@ static void sensor_sync_tick(void *opaque)
                 bit,enabled,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     }
     s->second=!s->second;
-    timer_mod(s->timer,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+sensor_phase_ns());
+    sensor_next(s->timer,&s->deadline);
 }
 
 static bool sensor_write(FP2Bank *bank,hwaddr offset,uint64_t value,unsigned size)
@@ -386,6 +405,7 @@ static bool sensor_write(FP2Bank *bank,hwaddr offset,uint64_t value,unsigned siz
         if (command==3) return false;
         bool enable=command==1;
         if (s->active!=enable) {
+            s->deadline=0;
             s->active=enable;
             // A receiver may remain armed across a change of SG mode.
             // Restart the link clock when its input clock returns.
@@ -393,6 +413,7 @@ static bool sensor_write(FP2Bank *bank,hwaddr offset,uint64_t value,unsigned siz
                 FP2LinkRx *rx=&sensor_rx[k];
                 timer_del(rx->edge);
                 if (enable && ((ldl_le_p(r+0x1504+0x400*k)>>14)&3)==1) {
+                    rx->deadline=0;
                     rx->pending_edge=2;
                     timer_mod(rx->edge,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+1000000);
                 }
@@ -435,6 +456,7 @@ static void sensor_init(DeviceState *ic,FP2Bank *bank)
     if (getenv("FP2_IMGRX"))
         for (unsigned i=0;i<8;i++) stl_le_p(bank->bytes+0x5800+i*256,2);
     for(unsigned i=0;i<4;i++) stl_le_p(bank->bytes+0x3000+i*512,2);
+    paced_sensor=getenv("FP2_MT") && getenv("FP2_LIVE");
     if (getenv("FP2_SYNC30")) sync_half_ns=16666667;
     stl_le_p(bank->bytes+0x22000,2);
     stl_le_p(bank->bytes+0x24000,2);

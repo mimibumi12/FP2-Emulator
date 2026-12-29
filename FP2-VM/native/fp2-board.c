@@ -364,7 +364,10 @@ static void fp_quad_init(MachineState *m)
             sysbus_connect_irq(host,0,qdev_get_gpio_in(ic,spi[i]));
         }
         fp_bank("exs-config",0x1ba00000,0x200);
-        fp_bank("exs-aux",0x1ba00240,0xdc0);
+        // Keep the short subpage separate. On targets using 1 KiB pages,
+        // a full page must start with a page-aligned region offset for TCG.
+        fp_bank("exs-aux",0x1ba00240,0x1c0);
+        fp_bank("exs-aux-pages",0x1ba00400,0xc00);
         fp_bank("exs-int",0x1ba01000,0x1000);
         fp_bank("mmc1-bridge",0x19820100,0x300);
         fp_bank("mmc2-bridge",0x19824100,0x300);

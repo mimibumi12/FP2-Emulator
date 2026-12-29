@@ -54,7 +54,7 @@ dialog p,dialog small{display:block;font-size:13px;line-height:1.7;color:#5d6265
 .dot::before{content:'';position:absolute;top:50%;left:50%;height:1px;width:var(--len);background:#85898b;transform:rotate(var(--rot));transform-origin:left center}
 .dot b{left:calc(50% + var(--x));top:calc(50% + var(--y));transform:translate(-50%,-50%);background:#fff;color:#262a2d;padding:6px 10px;font-size:12px;font-weight:500;box-shadow:0 2px 12px #1112;border-radius:7px}
 #remote{position:absolute;left:50%;bottom:calc(var(--bar)*.6 + 10px);transform:translate(-50%,50%);display:none;align-items:center;padding:4px;background:white;border-radius:14px;box-shadow:0 4px 20px #14141414}
-#remote button{min-width:42px;height:36px;border-radius:9px;font-weight:500}
+#remote button{min-width:42px;height:36px;border-radius:9px;font-weight:500;touch-action:manipulation}
 #remote button:first-child,#remote button:last-child{font-size:12px;padding:0 12px}
 #remote button:hover{background:#e8e8e8}
 body[data-view=lcd] #remote{display:flex}
