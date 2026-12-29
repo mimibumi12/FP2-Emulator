@@ -8,7 +8,7 @@ from bridge import build_server
 
 def main():
     profile = Path.home()/'Library'/'Application Support'/'FP2 Studio'/'1002'
-    server = build_server(profile)
+    server = build_server(profile,chart=True)
     shutdown = threading.Event()
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, lambda *args: shutdown.set())

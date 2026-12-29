@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "hw/irq.h"
+#include "hw/sd/sd.h"
 #include "mailbox.inc"
 #include "wire.inc"
 
@@ -25,9 +26,15 @@ typedef struct {
 } FP2Bank;
 #include "dce.inc"
 #include "b2r.inc"
+static struct {
+    uint64_t y,c;
+    unsigned pitch,w,h;
+} jpeg_last;
+static unsigned playback_revision;
 #include "rsz.inc"
 #include "r2y.inc"
 #include "sensor.inc"
+#include "vip.inc"
 
 static FP2Bank *pmc_adc;
 static QEMUTimer *adc_done;
@@ -120,6 +127,33 @@ static QEMUTimer *key_timer;
 static const char *key_seq;
 #include "settings.inc"
 #include "qr.inc"
+#include "jpeg.inc"
+// The SDHCI insertion signal alone does not wake SDMONIT. The EXS
+// interrupt routed to INTID 242 reports removal on bit 0, insertion on
+// bit 1. 1002 +0x3b060 reads and acknowledges the latched bits.
+static SDBus *slot_bus;
+static bool slot_present;
+static FP2Bank *exs_int;
+static qemu_irq slot_irq;
+
+static void slot_scan(void)
+{
+    bool present=sdbus_get_inserted(slot_bus);
+    if (present!=slot_present) {
+        slot_present=present;
+        uint32_t status=ldl_le_p(exs_int->bytes) | (present?2u:1u);
+        stl_le_p(exs_int->bytes,status);
+        qemu_irq_raise(slot_irq);
+    }
+    // Observe the stock monitor (1002 +0x40d020), never modify its state.
+    if (ack_fd>=0 && linux_ddr) {
+        static uint8_t last;
+        uint8_t state=button_state(0x174f41d8);
+        if (state!=last && g_file_set_contents("sd.state",(char *)&state,1,NULL))
+            last=state;
+    }
+}
+
 static void key_event(void *opaque)
 {
     int64_t now=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -128,6 +162,7 @@ static void key_event(void *opaque)
         return;
     }
     if (key_fd>=0) settings_tick();
+    if (slot_bus) slot_scan();
     qr_tick(now);
     if (ack_fd>=0) check_viewfinder(now);
     if (virtual_keys && button_mask && now<press_end &&
@@ -277,11 +312,17 @@ static void bank_event(FP2Bank *bank, hwaddr offset, unsigned size, bool write, 
 static uint64_t fp_bank_read(void *opaque,hwaddr offset,unsigned size)
 {
     FP2Bank *bank=opaque;
+    if (bank==vip && offset==0x10 && size==4) {
+        uint32_t status=ldl_le_p(bank->bytes+offset);
+        stl_le_p(bank->bytes+offset,0);
+        vip_line();
+        return status;
+    }
     // EXS card detect is active low. The UHS-II probe sees the card
     // present, stable and writable, and no UHS-II capability. Firmware
     // then negotiates UHS-I on the actual SDHCI controller. See the
     // vendor sdhci-milbeaut.c SRS09, SRS11 and SRS48 definitions.
-    if (bank->base==0x19828000 && size==4 && getenv("FP2_CARD")) {
+    if (bank->base==0x19828000 && size==4 && slot_present) {
         if (offset==0x224) return 0xb0000;
         if (offset==0x22c) return (ldl_le_p(bank->bytes+offset)&0xffffff)|2;
         if (offset==0x2c0) return ldl_le_p(bank->bytes+offset)&0xffff0000;
@@ -289,7 +330,7 @@ static uint64_t fp_bank_read(void *opaque,hwaddr offset,unsigned size)
     if (getenv("FP2_EMPTY_SLOTS") && bank->base==0x1ba00000 &&
         (offset==0 || offset==4 || offset==8 || offset==12)) {
         uint64_t state=ldn_le_p(bank->bytes+offset,size);
-        if (offset<8 && getenv("FP2_CARD")) return state;
+        if (offset<8 && slot_present) return state;
         if ((offset&7)==4) state|=2;
         else if(size==8) state|=1ULL<<33;
         return state;
@@ -443,6 +484,12 @@ static void audio_tick(void *opaque)
 static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned size)
 {
     FP2Bank *bank=opaque;
+    if (bank==exs_int && !offset && size==4 && slot_bus) {
+        uint32_t status=ldl_le_p(bank->bytes)&~(uint32_t)value;
+        stl_le_p(bank->bytes,status);
+        if (!status) qemu_irq_lower(slot_irq);
+        return;
+    }
     if (bank==sensor_regs && offset>=0x26000 && offset<0x27000) {
         unsigned sub=offset&255;
         static unsigned stats_writes;
@@ -474,6 +521,7 @@ static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned siz
         static unsigned events;
         if (events++<135) fprintf(stderr,"SENSOR ldc %x=%x\n",(unsigned)offset-0x10000,(unsigned)value);
     }
+    if (jpeg_timer && bank->base==0x16e20000 && size==4) jpeg_write(bank,offset,&value);
     if (dce_write(bank,offset,value,size) || b2r_write(bank,offset,value,size) ||
         rsz_write(bank,offset,value,size)) return;
     if (r2y_write(bank,offset,value,size)) return;
@@ -544,6 +592,7 @@ static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned siz
         value &= 0x000f000f;
     }
     stn_le_p(bank->bytes+offset,size,value);
+    if (bank==vip && size==4) vip_write(offset,value);
     if (bank==audio_dmac && size==4 && offset>=0x20140 && offset<0x20180) {
         unsigned lane=(offset-0x20140)/32;
         if ((offset&31)==4) audio_irq_update(lane,value);
@@ -762,12 +811,19 @@ static void fp_devices(DeviceState *ic)
             fp_bank("xm6-control",0x1cc00000,0x1000);
             fp_bank("xm6-peripheral",0x1d000000,0xcc);
             fp_bank("xm6-mailbox",0x1d001000,0x904);
-            fp_bank("cnn-config",0x1d040000,0x1000);
+            FP2Bank *cnn=fp_bank("cnn-config",0x1d040000,0x1000);
+            if (getenv("FP2_LIVE") && getenv("FP2_MT")) vip_init(ic,cnn);
             fp_bank("tl4-control",0xdf80000,0x1000);
             add_ram("xm6-memory",0x1c000000,0x80000);
             add_ram("xm6-workspace",0x1c200000,0x10000);
         }
-        if (getenv("FP2_IMAGING")) fp_bank("jpeg",0x16e20000,0x10000);
+        if (getenv("FP2_IMAGING")) {
+            FP2Bank *jpeg=fp_bank("jpeg",0x16e20000,0x10000);
+            if (panel_ddr && getenv("FP2_LIVE")) {
+                jpeg->irq=qdev_get_gpio_in(ic,152-32);
+                jpeg_timer=timer_new_ns(QEMU_CLOCK_VIRTUAL,jpeg_done,jpeg);
+            }
+        }
         if (getenv("FP2_SLOTS")) {
             fp_bank("exiu",0xc86f000,0x1000);
             fp_bank("xdmac0",0xc840000,0x1000);

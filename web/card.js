@@ -4,14 +4,15 @@ const $=s=>document.querySelector(s)
 const clock=sec=>[Math.floor(sec/60),Math.floor(sec%60)].map(v=>String(v).padStart(2,'0')).join(':')
 async function request(path,body){
  const r=await fetch('/api/'+path,{method:body==null?'GET':'POST',body,cache:'no-store',
-  signal:AbortSignal.timeout(path==='qr'?16000:8500)})
+  signal:AbortSignal.timeout(path==='qr'||path.startsWith('scene/')?18000:12000)})
  const json=await r.json()
- if(!r.ok)throw Error(json.error||'无法访问 SD 卡')
+ if(!r.ok)throw Error(json.error||'无法访问虚拟存储')
  return json
 }
-export function createMedia({desktop,toast,lcd,screenMat,dirty,view,ready}){
+export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready}){
  const recording=$('#recording'),panel=$('#review'),transport=$('.transport'),scrub=$('#scrub')
  const picker=$('#qrFile'),read=$('#readImage')
+ let medium="SD 卡"
  let items=[],position=0,video=null,texture=null,material=null,show=false,busy=false
  let recordingStart=0,timer=0,generation=0,displayTicket=0,selection=null,scan=false,uploading=false
  function setRecording(active,elapsed=0){
@@ -52,7 +53,7 @@ export function createMedia({desktop,toast,lcd,screenMat,dirty,view,ready}){
    if(ticket!==generation)return
    setRecording(result.recording)
    if(result.item){
-    toast('已保存  '+result.item.name,1500)
+    toast('已保存到'+medium+'  ·  '+result.item.name,1800)
    }
   }catch(e){
    if(ticket===generation){
@@ -81,7 +82,7 @@ export function createMedia({desktop,toast,lcd,screenMat,dirty,view,ready}){
   const file=items[position]
   const url='/api/media/'+file.id
   $('.fileinfo strong').textContent=file.name
-  $('.fileinfo small').textContent='SD  ·  '+(items.length-position)+' / '+items.length
+  $('.fileinfo small').textContent='本机预览 · '+medium+' · '+(items.length-position)+' / '+items.length
   $('#prevFile').disabled=$('#nextFile').disabled=items.length<2
   transport.hidden=!file.video
   try{
@@ -115,13 +116,13 @@ export function createMedia({desktop,toast,lcd,screenMat,dirty,view,ready}){
   if(show){exit();return}
   if(!ready()||busy)return
   if(recordingStart)return toast('请先结束录像')
-  if(scan){picker.click();return}
+  if(scan)return toast('请先退出读取设置')
   const ticket=generation
   try{
    const data=await request('card')
    if(!ready()||ticket!==generation)return
    items=data.items
-   if(!items.length)return toast('SD 卡中暂无影像',1400)
+   if(!items.length)return toast(medium+'中暂无影像',1400)
    show=true;view()
    document.body.classList.add('reviewing')
    panel.hidden=false
@@ -135,7 +136,77 @@ export function createMedia({desktop,toast,lcd,screenMat,dirty,view,ready}){
   else {exit();return n==='MENU'||n==='OK'}
   return true
  }
- $('#card').onclick=()=>desktop?desktop.postMessage('card'):playback()
+ const scene=$('#scenePanel'),library=$('#storagePanel'),file=$('#sceneFile')
+ const note=$('#sceneNote'),hint=note.textContent
+ for(const dialog of [scene,library]){
+  dialog.querySelector('.title button').onclick=()=>dialog.close()
+  dialog.onclick=e=>{
+   if(e.target!==dialog)return
+   const r=dialog.getBoundingClientRect()
+   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close()
+  }
+ }
+ function update(info){
+  $('#freshPlayback').hidden=!(info.newPhotos&&info.playback&&info.state==='running')
+  if(!info.source)return
+  medium=info.storage==='internal'?'内置存储':'SD 卡'
+  $('#card span').textContent=info.storage==='usb'?'USB':info.storage==='internal'?'内置':'SD'
+  $('#card').title=info.storage==='usb'?'未模拟 USB 存储设备':'虚拟存储 · '+medium
+  $('#sceneLook').textContent='模拟色彩 · '+info.look
+  for(const el of scene.querySelectorAll('[data-source]'))
+   el.setAttribute('aria-pressed',el.dataset.source===info.source)
+ }
+ function openPanel(dialog){
+  if(!ready()||busy)return toast('请等待相机就绪')
+  if(recordingStart)return toast('请先结束录像')
+  exit()
+  dialog.showModal()
+  return true
+ }
+ $('#sceneInput').onclick=()=>{
+  if(!openPanel(scene))return
+  note.textContent=hint
+ }
+ async function choose(source,data=''){
+  if(busy)return
+  if(data.size>32*1024*1024){note.textContent='图片需在 32 MB 以内';return}
+  busy=true
+  note.textContent='正在处理画面…'
+  scene.querySelector('.sourceList').inert=true
+  try{
+   const info=await request('scene/'+source,data)
+   update(info)
+   scene.close()
+   if(!info.live)toast('返回取景后可查看画面')
+  }catch(e){note.textContent=e.message}
+  finally{busy=false;scene.querySelector('.sourceList').inert=false}
+ }
+ for(const el of scene.querySelectorAll('[data-source]')){
+  el.onclick=()=>el.dataset.source==='image'?file.click():choose(el.dataset.source)
+ }
+ file.onchange=()=>{
+  const image=file.files[0]
+  file.value=''
+  if(image)choose('image',image)
+ }
+ $('#card').onclick=async()=>{
+  if(!openPanel(library))return
+  const preview=$('#previewFiles'),folder=$('#storageFolder')
+  folder.hidden=!desktop
+  preview.disabled=folder.disabled=true
+  $('#librarySummary').textContent='正在读取…'
+  try{
+   const data=await request('card')
+   const internal=data.storage==='internal'
+   $('#librarySummary').textContent=(data.usb?'未模拟 USB 存储设备。当前浏览':'')+(internal?'内部存储':'SD 卡')+' · '+data.items.length+' 份影像'
+   preview.disabled=!data.items.length
+   folder.disabled=!data.persistent
+   folder.onclick=()=>desktop.postMessage(internal?'internal':'card')
+  }catch(e){$('#librarySummary').textContent=e.message}
+ }
+ $('#previewFiles').onclick=()=>{library.close();playback()}
+ $('#freshPlayback').onclick=reload
+ $('#remount').onclick=()=>{library.close();reload()}
  $('#prevFile').onclick=()=>navigate('LEFT')
  $('#nextFile').onclick=()=>navigate('RIGHT')
  $('#endReview').onclick=exit
@@ -180,5 +251,5 @@ export function createMedia({desktop,toast,lcd,screenMat,dirty,view,ready}){
  }
  // WebKit may restore its content process while the encoder is still active.
  request('card').then(info=>{if(!generation&&info.recording)setRecording(true,info.elapsed)}).catch(()=>{})
- return {capture,reset,exit,playback,navigate,scanner,busy:()=>busy||uploading,scanning:()=>scan,reviewing:()=>show,recording:()=>!!recordingStart}
+ return {capture,reset,exit,update,navigate,scanner,busy:()=>busy||uploading,scanning:()=>scan,reviewing:()=>show,recording:()=>!!recordingStart}
 }

@@ -6,6 +6,21 @@ typedef struct {
     qemu_irq irq;
 } FP2Copy;
 static FP2Copy image_copy[2];
+// 1002 uses a second working buffer when leaving playback. Model
+// the observed 0x5e03a5700 and 0x5e0617780 destinations within a
+// bounded high DDR window. Each side must fit entirely in its own bank.
+#define PLAYBACK_BASE 0x5e0000000ULL
+static MemoryRegion playback_ddr;
+
+static MemoryRegion *idma_window(uint64_t addr, uint64_t *base)
+{
+    if (addr>=PLAYBACK_BASE) {
+        *base=PLAYBACK_BASE;
+        return &playback_ddr;
+    }
+    *base=0x400000000ULL;
+    return panel_ddr;
+}
 
 static void copy_irq(FP2Copy *channel)
 {
@@ -20,25 +35,31 @@ static void copy_start(FP2Copy *channel)
     uint32_t width=r[9], height=r[10];
     uint32_t from_pitch=r[7], to_pitch=r[8];
     unsigned value=r[6] & 0xffffff;
-    bool clear=(r[5]&1) && !src && !from_pitch && (value==0 || value==0x8080);
-    uint64_t bottom=0x400000000ULL, top=bottom+memory_region_size(panel_ddr);
+    // The playback index also fills grey thumbnail tiles (e.g. 0x4444).
+    bool clear=(r[5]&1) && !src && !from_pitch && (value&255)==((value>>8)&255);
+    uint64_t from_base, to_base;
+    MemoryRegion *from=idma_window(src,&from_base);
+    MemoryRegion *to=idma_window(dst,&to_base);
     uint64_t to_span=(uint64_t)to_pitch*(height-1)+width;
     uint64_t from_span=(uint64_t)from_pitch*(height-1)+width;
     if (!height || !width || to_pitch<width || to_span>0x2000000 ||
-        dst<bottom || dst>top-to_span ||
+        dst<to_base || dst>to_base+memory_region_size(to)-to_span ||
         (!clear && ((r[5]&1) || from_pitch<width || from_span>0x2000000 ||
-                    src<bottom || src>top-from_span))) {
+                    src<from_base || src>from_base+memory_region_size(from)-from_span))) {
         fprintf(stderr,"IDMAC_GEOMETRY %u %u %u %u %" PRIx64 " %" PRIx64 " %x %x\n",
                 from_pitch,height,to_pitch,width,src,dst,r[5],r[6]);
         missing(0x164d0010+0x80*(channel-image_copy),4,true);
     }
-    uint8_t *ddr=memory_region_get_ram_ptr(panel_ddr);
+    uint8_t *in_ddr=memory_region_get_ram_ptr(from);
+    uint8_t *out_ddr=memory_region_get_ram_ptr(to);
     for (unsigned y=0;y<height;y++) {
-        uint8_t *out=ddr+(dst-bottom)+(uint64_t)y*to_pitch;
+        uint8_t *out=out_ddr+(dst-to_base)+(uint64_t)y*to_pitch;
         if (clear) memset(out,value&255,width);
-        else memmove(out,ddr+(src-bottom)+(uint64_t)y*from_pitch,width);
+        else memmove(out,in_ddr+(src-from_base)+(uint64_t)y*from_pitch,width);
     }
-    memory_region_set_dirty(panel_ddr,dst-bottom,to_span);
+    memory_region_set_dirty(to,dst-to_base,to_span);
+    // Index pages are assembled by firmware-directed DMA tile blits.
+    if (to==panel_ddr && to_pitch<=1600) playback_revision++;
     capture_plane(dst,to_pitch,height);
     static unsigned logged;
     if (logged++<40) {
@@ -74,6 +95,8 @@ static const MemoryRegionOps copy_ops={
 };
 static void register_idma(DeviceState *ic)
 {
+    memory_region_init_ram(&playback_ddr,NULL,"playback-ddr",0x2000000,&error_fatal);
+    memory_region_add_subregion(get_system_memory(),PLAYBACK_BASE,&playback_ddr);
     MemoryRegion *region=g_new0(MemoryRegion,1);
     for(int i=0;i<2;i++)image_copy[i].irq=qdev_get_gpio_in(ic,169+i-32);
     memory_region_init_io(region,NULL,&copy_ops,NULL,"image-copy",0x100);

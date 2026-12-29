@@ -8,6 +8,7 @@ import {RoomEnvironment} from './vendor/RoomEnvironment.js'
 
 const $=s=>document.querySelector(s)
 const icons={
+ picture:'M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
  chip:'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
  folder:'M3 6V4h7l2 3h9v13H3z M9 13h6m-3-3v6',
  camera:'M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
@@ -162,7 +163,7 @@ function frameBody(){
 const directions=['RIGHT','UP','LEFT','DOWN']
 // A dial press can still turn into a drag. Confirmation, capture and switches
 // remain release actions. The dedicated keys own the gesture from down to up.
-const directKeys=new Set(['MENU','QS','MODE','COLOR','DISPLAY'])
+const directKeys=new Set(['MENU','QS','MODE','COLOR','DISPLAY','PLAY'])
 const keyName=name=>directions.includes(name)?'DIAL_REAR':name
 const dirAxis={UP:[1,0,0],DOWN:[-1,0,0],LEFT:[0,-1,0],RIGHT:[0,1,0]}
 const faceDisplay={MENU:'菜单 / 返回',QS:'快速设置',COLOR:'色彩',MODE:'模式',PLAY:'回放',DISPLAY:'显示',AEL:'曝光锁定',POWER:'电源',DIAL_REAR:'方向 / 确认',DIAL_TOP:'前拨轮',SHUTTER:'快门',REC:'录制',MODE_SWITCH:'拍摄切换',LENS_RELEASE:'镜头释放'}
@@ -334,6 +335,7 @@ function tick(now){
 }
 let cine=false,deliveredCine=false
 const media=createMedia({desktop,toast,lcd,screenMat,dirty:()=>dirty=true,
+ reload:async()=>{await power(true);if(state==='starting'||state==='running')transmit('p')},
  view:()=>{if(pose!=='lcd')changeView('rear')},ready:()=>state==='running'&&!transition})
 function restartBlock(){
  if(media.recording())return '请先结束录像'
@@ -515,7 +517,7 @@ function action(n){
  if(!n)return
  mechanical(n)
  if(n==='POWER'){sound('switch');return power(false)}
- if(n==='PLAY'){powerDisplay.reveal();return media.playback()}
+ if(n==='PLAY'&&media.reviewing())media.exit()
  if(media.reviewing()&&media.navigate(n))return
  if(n==='REC'){
   if(!media.recording()&&state==='running'&&!media.scanning())transmit('h')
@@ -550,6 +552,7 @@ async function poll(){
   const info=snapshot?JSON.parse(snapshot):await r.json()
   if(ticket!==revision)return
   firmware.update(info.firmware)
+  media.update(info)
   media.scanner(info.scanner&&info.state==='running')
   if(info.warning&&info.warning!==shownWarning){shownWarning=info.warning;toast(info.warning,6000)}
   if(state!==info.state){

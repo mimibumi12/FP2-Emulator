@@ -11,17 +11,178 @@ static unsigned scan_boundaries;
 static uint8_t previous[2][2048*682];
 static bool panel_dirty;
 static bool live_panel;
-// The firmware supplies both straight-alpha RGBA4444 planes. Composite
-// OSD6 above OSD7 using black for the unmodelled scene.
+// Studio may supply a display-referred, static picture under both original
+// straight-alpha RGBA4444 planes. Keep the diagnostic black scanout intact.
+static uint8_t scene[1024*682*4];
+static bool scene_loaded, scene_visible, scene_changed;
+static unsigned scene_step, scene_top, scene_end;
+static uint8_t scaled_scene[sizeof(scene)];
+static uint8_t playback[sizeof(scene)];
+static bool playing, playback_loaded;
+static uint32_t last_y,last_c;
+
+// Output 1 selects a pair of NV12 addresses. Read only the measured
+// active window. Firmware does the layout, clipping and OSD separately.
+static void scan_playback(void)
+{
+    static unsigned revision;
+    unsigned slot=(disp[0x4260/4]>>8)&3;
+    uint32_t *addr=&disp[0x4210/4+2*slot];
+    uint64_t y=addr[0], c=addr[8], size=memory_region_size(panel_ddr);
+    if (addr[1]!=4 || addr[9]!=4 || disp[0x4208/4]!=0x04280640 ||
+        disp[0x4250/4]!=1600 || disp[0x4254/4]!=1600 ||
+        y+1600*1064>size || c+1600*532>size) {
+        if (playback_loaded) scene_changed=true;
+        playback_loaded=false;
+        return;
+    }
+    if (playback_loaded && last_y==y && last_c==c && revision==playback_revision) return;
+    last_y=y;
+    last_c=c;
+    revision=playback_revision;
+    const uint8_t *ram=memory_region_get_ram_ptr(panel_ddr);
+    for (unsigned row=0;row<682;row++) {
+        unsigned iy=(2*row+1)*1064/(2*682);
+        const uint8_t *luma=ram+y+iy*1600, *uv=ram+c+(iy/2)*1600;
+        uint8_t *out=playback+row*4096;
+        for (unsigned x=0;x<1024;x++,out+=4) {
+            unsigned ix=(2*x+1)*1600/2048;
+            int v=uv[ix|1]-128, u=uv[ix&~1]-128, l=luma[ix];
+            out[0]=CLAMP(l+((454*u+128)>>8),0,255);
+            out[1]=CLAMP(l-((88*u+183*v+128)>>8),0,255);
+            out[2]=CLAMP(l+((359*v+128)>>8),0,255);
+        }
+    }
+    playback_loaded=scene_changed=true;
+}
+
+static bool load_bgra(const char *name, uint8_t *frame)
+{
+    int fd=open(name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+    if (fd<0) return false;
+    struct stat st;
+    bool ok=!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_size==sizeof(scene) &&
+            read(fd,frame,sizeof(scene))==sizeof(scene);
+    close(fd);
+    return ok;
+}
+
+// 1002 programs RSZ output 2 in Q14 and crops it with DISP output 1.
+// Resample only the Studio input. The two OSD layers have their own pitch
+// and coordinates. A centered mapping preserves the 3:2 optical center.
+static void scale_scene(void)
+{
+    memset(scaled_scene,0,sizeof(scaled_scene));
+    for (unsigned y=scene_top;y<scene_end;y++) {
+        int q=((int)y*2-681)*(int)scene_step/2+681*8192;
+        q=CLAMP(q,0,681*16384);
+        unsigned row=q>>14, weight=(q>>6)&255;
+        const uint8_t *a=scene+4096*row, *b=row<681?a+4096:a;
+        uint8_t *dst=scaled_scene+4096*y;
+        for (unsigned x=0;x<4096;x++)
+            dst[x]=rsz_lerp(a[x],b[x],weight);
+    }
+}
+
+static unsigned scene_geometry(const uint8_t *attr, bool cine)
+{
+    unsigned step=0, top=cine?53:0, end=682-top;
+    uint32_t setting=ldl_le_p(attr+0x2db4);
+    if (setting && setting<=8 && rsz_bank) {
+        const uint8_t *core=rsz_bank->bytes+0x23200;
+        unsigned dy=ldl_le_p(core+0x14);
+        uint32_t window=disp[0x4208/4], origin=disp[0x42c4/4];
+        unsigned rows=window>>16, first=origin>>16;
+        if (ldl_le_p(core+0x10)==0x4000 && dy>0x4000 && dy<=0x8000 &&
+            ldl_le_p(core+0x2c)==1600 && disp[0x42c0/4]==0x04280640 &&
+            (window&65535)==1600 && !(origin&65535) && rows && first+rows<=1064) {
+            step=dy;
+            top=(first*682+532)/1064;
+            end=((first+rows)*682+532)/1064;
+        }
+    }
+    // Reprogramming the sensor temporarily resets the scaler to unity.
+    // Keep the latched picture until the enabled scaler has a valid window.
+    if (!step && setting && setting<=8 && scene_step) return scene_step;
+    if (step!=scene_step || top!=scene_top || end!=scene_end) {
+        scene_step=step;
+        scene_top=top;
+        scene_end=end;
+        if (scene_loaded) {
+            if (step) scale_scene();
+            scene_changed=true;
+        }
+    }
+    return step;
+}
+
+static void scene_poll(void)
+{
+    static uint8_t last[6]={255,255,255,255};
+    static int64_t next;
+    if (ack_fd<0 || !linux_ddr || !panel_ddr) return;
+    const uint8_t *ram=memory_region_get_ram_ptr(linux_ddr);
+    const uint8_t *attr=(uint8_t *)memory_region_get_ram_ptr(panel_ddr)+0xd00c00;
+    // Measured 1.01 input handlers for live view, COLOR, QS and MODE.
+    // Playback, menus, scanner and unknown pages get no picture underneath.
+    uint64_t ui=ldq_le_p(ram+0x174f5168);
+    bool live=ui==0x4d355e400ULL;
+    bool preview=live || ui==0x4d3484dc0ULL || ui==0x4d347da10ULL ||
+                 ui==0x4d35515d0ULL;
+    // During PLAY -> live the SG stops briefly twice while the panel
+    // keeps scanning. Retain its last input until the next sensor frame.
+    // Capture still requires an active SG.
+    bool visible=preview && (sensor_sync[0].active || scene_visible);
+    bool cine=mode_switch==1;
+    uint32_t mode=ldl_le_p(attr+0x2c4c);
+    bool play=ui==0x4d34751e0ULL;
+    // +0x3160 can change independently when browsing the other volume.
+    uint32_t storage=ldl_le_p(attr+0x3308);
+    unsigned step=preview && sensor_sync[0].active ? scene_geometry(attr,cine) : scene_step;
+    uint8_t state[6]={mode<=12 ? mode : 0, live && sensor_sync[0].active, storage<=2 ? storage : 1, play};
+    if (live && !cine) stw_le_p(state+4,step);
+    // The UI switches before DISP replaces the last decoded NV12 pair.
+    // Continue to scan that pair until the sensor starts or the slot changes.
+    unsigned slot=(disp[0x4260/4]>>8)&3;
+    uint32_t *addr=&disp[0x4210/4+2*slot];
+    bool retain=live && !visible && playback_loaded && addr[1]==4 && addr[9]==4 &&
+                addr[0]==last_y && addr[8]==last_c;
+    if (playing!=(play || retain) && playback_loaded) scene_changed=true;
+    playing=play || retain;
+    if (memcmp(last,state,sizeof(last)) && settings_valid(attr) &&
+        g_file_set_contents("scene.state",(const char *)state,sizeof(state),NULL))
+        memcpy(last,state,sizeof(last));
+    if (scene_loaded && visible!=scene_visible)
+        scene_changed=true;
+    scene_visible=visible;
+    if (play) scan_playback();
+    else if (!retain) playback_loaded=false;
+    int64_t now=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (now<next) return;
+    next=now+40000000;
+    // Rename first so a newer publication can never be lost on unlink.
+    if (!rename("scene.next","scene.read")) {
+        scene_loaded=load_bgra("scene.read",scene);
+        if (scene_loaded && step) scale_scene();
+        scene_changed=true;
+        unlink("scene.read");
+    }
+}
+
 static void panel_present(void)
 {
     static uint8_t pixels[1024*682*4];
+    bool picture=scene_loaded && scene_visible;
+    const uint8_t *input=scene_step?scaled_scene:scene;
+    bool review=playing && playback_loaded;
     for(unsigned i=0;i<1024*682;i++) {
         uint16_t fg=lduw_le_p(previous[0]+i*2),bg=lduw_le_p(previous[1]+i*2);
         unsigned a=fg&15,b=bg&15;
+        bool show=picture && i>=scene_top*1024 && i<scene_end*1024;
         for(unsigned c=0;c<3;c++) {
             unsigned f=(fg>>(4+4*c))&15, g=(bg>>(4+4*c))&15;
-            pixels[4*i+c]=((f*a*15+g*b*(15-a))*17+112)/225;
+            unsigned base=show ? input[4*i+c] : review ? playback[4*i+c] : 0;
+            pixels[4*i+c]=((f*a*15+g*b*(15-a))*17+base*(15-b)*(15-a)+112)/225;
         }
         pixels[4*i+3]=255;
     }
@@ -31,18 +192,19 @@ static void panel_present(void)
         studio_ready=true;
         timer_mod(key_timer,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+40000000);
     }
-    pending_menu=0;
-    if (viewfinder_wait) {
+    if (panel_dirty) pending_menu=0;
+    if (panel_dirty && viewfinder_wait) {
         unlink("viewfinder.wait");
         viewfinder_wait=false;
     }
-    if (ack_fd>=0 && scanout_at) {
+    if (panel_dirty && ack_fd>=0 && scanout_at) {
         key_scanout(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     }
     FILE *file=fopen("panel.tmp","wb");
     if (!file) return;
     bool ok=fwrite(pixels,1,sizeof(pixels),file)==sizeof(pixels);
-    if (!fclose(file) && ok && !rename("panel.tmp","panel.bgra")) panel_dirty=false;
+    if (!fclose(file) && ok && !rename("panel.tmp","panel.bgra"))
+        panel_dirty=scene_changed=false;
 }
 static const unsigned panel_control[]={0x4100,0x5200,0x6100,0x7100};
 static void capture_plane(uint64_t physical, uint32_t pitch, uint32_t height);
@@ -59,7 +221,10 @@ static void scan_planes(void)
         if (regs[index+1]!=4) continue;
         capture_plane(0x400000000ULL+regs[index],regs[0x580/4],regs[0x400/4]>>16);
     }
-    if (live_panel && panel_dirty) panel_present();
+    if (live_panel) {
+        scene_poll();
+        if (panel_dirty || (studio_ready && scene_changed)) panel_present();
+    }
 }
 
 // The stock UI selects OSD6 and OSD7 as a pair. Sample the newly

@@ -180,15 +180,16 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             chooseFirmware()
         case "fullscreen":
             window.toggleFullScreen(nil)
-        case "card":
+        case "card", "internal":
+            let volume = message.body as? String == "internal" ? "Internal" : "SD"
             let directory = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support/FP2 Studio/1002/SD", isDirectory:true)
+                .appendingPathComponent("Library/Application Support/FP2 Studio/1002/"+volume, isDirectory:true)
             do {
                 try FileManager.default.createDirectory(at:directory, withIntermediateDirectories:true)
                 if !NSWorkspace.shared.open(directory) { throw CocoaError(.fileReadUnknown) }
             } catch {
                 let alert = NSAlert()
-                alert.messageText="无法打开虚拟 SD 卡"
+                alert.messageText="无法打开虚拟存储"
                 alert.informativeText=error.localizedDescription
                 alert.beginSheetModal(for:window)
             }
@@ -203,7 +204,7 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             return
         }
         let panel=NSOpenPanel()
-        panel.title="选择设置二维码图片"
+        panel.title="选择图片"
         panel.allowedContentTypes=[.png,.jpeg,.heic,.heif]
         panel.canChooseDirectories=false
         panel.canChooseFiles=true

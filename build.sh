@@ -22,6 +22,7 @@ cat > "$app/Info.plist" <<'PLIST'
 PLIST
 mkdir -p .checks/Studio.iconset FP2-VM/native/.build
 swiftc -O qr_image.swift -o FP2-VM/native/.build/qr-image
+swiftc -O studio_image.swift -o FP2-VM/native/.build/studio-image
 if [ ! -s "$app/Resources/Studio.icns" ] || [ Icon.swift -nt "$app/Resources/Studio.icns" ]; then
     swift Icon.swift .checks/Studio.iconset
     iconutil -c icns .checks/Studio.iconset -o "$app/Resources/Studio.icns"

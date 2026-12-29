@@ -44,7 +44,7 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
  function hint(){
   if(!desktop)return message('请在 Mac 版 FP2 Studio 中导入固件。')
   if(!writable)return message('当前窗口无法写入固件库。')
-  message('各副本独立保存设置，共用虚拟 SD 卡。重新打开应用时使用内置固件。')
+  message('各副本独立保存设置，共用虚拟 SD 卡和内置存储。重新打开应用时使用内置固件。')
  }
  async function load(id){
   controls('load')

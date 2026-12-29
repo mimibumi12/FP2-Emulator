@@ -197,11 +197,39 @@ static const MemoryRegionOps ccu_ops={
 #include "m20v-timer.inc"
 #include "hw/intc/arm_gicv3_common.h"
 static GICv3State *fp2_ic;
+// With simultaneous direct entry Linux masks SPI 95 after the RTOS
+// installs its handler. Release the camera cores after the Linux GIC
+// distributor pass. Both guests program their own routing and masks.
+static QEMUTimer *rtos_release;
+static int64_t release_deadline;
+
+static void release_camera_cores(void *opaque)
+{
+    int64_t now=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (fp2_ic->gicd_irouter[127]!=3 && now<release_deadline) {
+        timer_mod(rtos_release,now+1000000);
+        return;
+    }
+    for (int i=0;i<3;i++) {
+        CPUState *cpu=qemu_get_cpu(i);
+        cpu->halted=false;
+        qemu_cpu_kick(cpu);
+    }
+}
+
 void fp2_irq_handoff(void);
 void fp2_irq_handoff(void)
 {
     // Direct EL1 handoff hypothesis. GIC group 1 delivery to the RTOS cores.
     if (!fp2_ic) return;
+    if (vip && getenv("FP2_LINUX")) {
+        for (int i=0;i<3;i++) qemu_get_cpu(i)->halted=true;
+        if (!rtos_release)
+            rtos_release=timer_new_ns(QEMU_CLOCK_VIRTUAL,release_camera_cores,NULL);
+        int64_t now=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        release_deadline=now+1000000000;
+        timer_mod(rtos_release,now+1000000);
+    }
     fp2_ic->gicd_ctlr |= 2;
     memset(fp2_ic->group,0xff,sizeof(fp2_ic->group));
     for (int i=0;i<3;i++) {
@@ -359,6 +387,9 @@ static void fp_quad_init(MachineState *m)
                 DeviceState *chip=qdev_new("sd-card");
                 object_property_set_str(OBJECT(chip),"drive","sdcard",&error_fatal);
                 qdev_realize_and_unref(chip,bus,&error_fatal);
+                slot_bus=SD_BUS(bus);
+                slot_present=sdbus_get_inserted(slot_bus);
+                slot_irq=qdev_get_gpio_in(ic,242-32);
             }
             sysbus_mmio_map(host,0,0x19820000+0x4000*i);
             sysbus_connect_irq(host,0,qdev_get_gpio_in(ic,spi[i]));
@@ -368,7 +399,7 @@ static void fp_quad_init(MachineState *m)
         // a full page must start with a page-aligned region offset for TCG.
         fp_bank("exs-aux",0x1ba00240,0x1c0);
         fp_bank("exs-aux-pages",0x1ba00400,0xc00);
-        fp_bank("exs-int",0x1ba01000,0x1000);
+        exs_int=fp_bank("exs-int",0x1ba01000,0x1000);
         fp_bank("mmc1-bridge",0x19820100,0x300);
         fp_bank("mmc2-bridge",0x19824100,0x300);
         fp_bank("mmc1-uhs2",0x19828000,0x400);

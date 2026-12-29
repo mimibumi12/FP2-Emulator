@@ -7,7 +7,7 @@ if ! grep -q 'bool fp2_fixed;' "$src/hw/sd/sd.c"; then
 fi
 swiftc -O Panel.swift -o .build/Panel
 cc -O3 -Wall -Wextra icon-decode.c -o .build/icon-decode
-cp settings.inc qr.inc "$src/hw/core/"
+cp settings.inc qr.inc jpeg.inc vip.inc "$src/hw/core/"
 cp wire.inc "$src/hw/core/wire.inc"
 cp peripherals.inc "$src/hw/core/peripherals.inc"
 cp mailbox.inc "$src/hw/core/mailbox.inc"
@@ -19,6 +19,7 @@ cp display.inc "$src/hw/core/display.inc"
 cp m20v-timer.inc "$src/hw/core/m20v-timer.inc"
 cp fp2-board.c "$src/hw/core/fp2-board.c"
 grep -q 'fp2-board.c' "$src/hw/core/meson.build" || echo "system_ss.add(when: 'CONFIG_ARM_VIRT', if_true: files('fp2-board.c'))" >> "$src/hw/core/meson.build"
+grep -q 'ImageIO' "$src/hw/core/meson.build" || echo "system_ss.add(when: 'CONFIG_ARM_VIRT', if_true: dependency('appleframeworks', modules: ['ImageIO', 'CoreGraphics']))" >> "$src/hw/core/meson.build"
 cp fp2-fp.c "$src/hw/arm/fp2-fp.c"
 grep -q 'fp2-fp.c' "$src/hw/arm/meson.build" || echo "arm_ss.add(files('fp2-fp.c'))" >> "$src/hw/arm/meson.build"
 ninja -j12 -C .build/qbuild qemu-system-aarch64 > .build/board.log 2>&1 || { tail -15 .build/board.log;exit 1; }

@@ -277,7 +277,8 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
             cmd+=['-drive',options]
             if getattr(live,'virtual_sd',False):
                 from media import make_card
-                make_card(temp,live.card_root)
+                make_card(temp,live.card_root,
+                          internal_root=live.card_root.with_name('Internal') if live.card_root else None)
                 env['FP2_CARD']='1'
                 cmd+=['-drive','if=none,id=sdcard,file=sd.img,format=raw,snapshot=on']
             if 'MMC' not in flags:

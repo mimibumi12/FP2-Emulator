@@ -1,4 +1,7 @@
 """Build a new, temporary MBR + exFAT medium for isolated camera tests."""
+from functools import cache
+import hashlib
+import re
 import struct
 from pathlib import Path
 
@@ -78,14 +81,76 @@ def make_image(directory,program=None,*,filename="internal.img",end=END):
         return data
     return target
 
-def make_card(directory, card_root):
-    """Provide a disposable raw exFAT SDXC image to the guest. Host media
-    is only read here. A guest format cannot alter the user's library."""
+
+def make_card(directory, card_root, *, internal_root=None):
+    """Seed the two disposable guest volumes before QEMU opens either one.
+    Only the exFAT partition is writable here, leaving private eMMC data intact.
+    """
+    target=make_image(directory,filename='sd.img',end=0x8000000)
+    if card_root:
+        _populate(target,card_root)
+    if internal_root:
+        _populate(Path(directory)/'internal.img',internal_root)
+
+
+@cache
+def _jpeg_template():
+    # Empty EXIF directory from the built-in 1.01 program, including its
+    # MakerNote layout. Do not take templates from imported firmware or photos.
+    from firmware import ROOT
+    with (ROOT/'segments/1002.bin').open('rb') as fp:
+        fp.seek(0x1023820)
+        template=fp.read(0x2dc8)
+    if hashlib.sha256(template).hexdigest()!='773ddd2a1bbdc91b6f5a3de6263fefd31cbd609b037ee08fe796698877889e6b':
+        raise ValueError('内置固件的照片模板不匹配。')
+    return template
+
+
+def _guest_header(src):
+    """Adapt just Studio's 3840-wide ImageIO JPEGs in the disposable image.
+    Reuse the actual thumbnail and leave the compressed image body unchanged.
+    Other JPEGs (including older black frames) pass through untouched.
+    """
+    raw=src.read(65536)
+    src.seek(0)
+    if not (raw.startswith(b'\xff\xd8\xff\xe0\x00\x10JFIF\0') and
+            raw[20:22]==b'\xff\xe1' and raw[24:34]==b'Exif\0\0MM\0*'):
+        return
+    body=22+int.from_bytes(raw[22:24],'big')
+    if len(raw)<body+10 or raw[body:body+5]!=b'\xff\xc0\x00\x11\x08':
+        return
+    height,width,channels=struct.unpack_from('>HHB',raw,body+5)
+    if width!=3840 or height not in (2560,1620) or channels!=3:
+        return
+    # The only strings preceding the thumbnail in our ImageIO output are
+    # the software and capture dates. Do not copy other user metadata.
+    start=raw.find(b'\xff\xd8',34,body)
+    match=re.search(rb'FP2 Studio\0+([0-9]{4}:[0-9]{2}:[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\0)',
+                    raw[34:start])
+    if start<0 or not match or raw[body-2:body]!=b'\xff\xd9':
+        return
+    thumb=raw[start:body]
+    header=bytearray(_jpeg_template())
+    if len(header)+len(thumb)-4>0xffff:
+        return
+    # Fixed offsets in the digest-pinned 1.01 APP1 directory. The stock
+    # template contains no artist, copyright, camera ID or lens serial.
+    header[0xda:0x11a]=b'FP2 Studio simulated capture'.ljust(64,b'\0')
+    header[0x13c:0x157]=b'FP2 Studio'.ljust(27,b'\0')
+    for offset in (0x158,0x4fa,0x50e,0x2db3):
+        header[offset:offset+20]=match[1]
+    struct.pack_into('<I',header,0x2d89,len(thumb))
+    struct.pack_into('<I',header,0x39e,width)
+    struct.pack_into('<I',header,0x3aa,height)
+    header.extend(thumb)
+    struct.pack_into('>H',header,4,len(header)-4)
+    src.seek(body)
+    return header
+
+
+def _populate(target,card_root):
     from FATtools import Volume, disk
     from unittest.mock import patch
-    target=make_image(directory,filename='sd.img',end=0x8000000)
-    if not card_root:
-        return
     from studio_card import media_paths
     with patch.object(disk,'get_size',lambda path:Path(path).stat().st_size):
         root=Volume.vopen(str(target),'r+b')
@@ -97,6 +162,8 @@ def make_card(directory, card_root):
             with file.open('rb') as src:
                 handle=parent.create(file.name)
                 try:
+                    if file.suffix=='.JPG' and (header:=_guest_header(src)):
+                        handle.write(header)
                     while chunk:=src.read(1024*1024):
                         handle.write(chunk)
                 finally:

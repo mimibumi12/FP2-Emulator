@@ -1,0 +1,102 @@
+"""Exchange a private Studio SD image using the board's card-detect interrupt."""
+from concurrent.futures import ThreadPoolExecutor
+import time
+
+from media import make_card
+
+
+class SDExchange:
+    def __init__(self,temp,root):
+        self.temp=temp
+        self.root=root
+        self.incoming=temp/'incoming'
+        self.pool=ThreadPoolExecutor(max_workers=1)
+        self.job=None
+        self.phase=None
+        self.keys=b''
+        self.dirty=False
+
+    def close(self):
+        self.pool.shutdown()
+
+    @property
+    def pending(self):
+        return bool(self.keys)
+
+    def queue(self,data):
+        # A private host marker, excluded from the key count and ACKs.
+        if b'@' in data:
+            self.dirty=True
+        self.keys+=data.replace(b'@',b'')
+
+    def take(self,count):
+        data,self.keys=self.keys[:count],self.keys[count:]
+        return data
+
+    def prepare(self):
+        # Never open the mounted image or either private camera partition.
+        if not self.root.is_dir() or self.root.is_symlink():
+            raise OSError('SD directory unavailable')
+        self.incoming.mkdir(exist_ok=True)
+        make_card(self.incoming,self.root)
+
+    def command(self,arm,data,phase):
+        arm.stdin.write(data)
+        arm.stdin.flush()
+        self.phase=phase
+        self.deadline=time.monotonic()+12
+
+    def poll(self,arm,settled):
+        if not self.keys:
+            return b''
+        try:
+            if self.phase=='play':
+                # SDMONIT can finish before the JPEG task installs its keys.
+                # Apply the viewer's normal ACK/settle interval after PLAY.
+                if not settled:
+                    return b''
+                self.phase=None
+            if not self.phase:
+                if not self.dirty or b'p' not in self.keys:
+                    return self.take(len(self.keys))
+                if not self.keys.startswith(b'p'):
+                    return self.take(self.keys.index(b'p'))
+                if not settled:
+                    return b''
+                self.dirty=False
+                self.job=self.pool.submit(self.prepare)
+                self.phase='copy'
+            if self.phase=='copy':
+                if not self.job.done():
+                    return b''
+                if self.job.exception() is not None:
+                    raise OSError('SD copy failed') from self.job.exception()
+                self.phase='ready'
+                self.deadline=time.monotonic()+12
+            if time.monotonic()>self.deadline:
+                raise TimeoutError
+            try:
+                state=(self.temp/'sd.state').read_bytes()
+            except FileNotFoundError:
+                # The first visible frame may precede the initial card scan.
+                return b''
+            if self.phase=='ready' and state==b'\x03':
+                self.command(arm,b'eject sdcard\n','remove')
+            elif self.phase=='remove' and state==b'\x01':
+                # EXS IRQ acknowledged and SDMONIT observed removal. Only now
+                # retire the previous disposable image and QEMU write overlay.
+                (self.incoming/'sd.img').replace(self.temp/'sd.img')
+                (self.temp/'sd-cow.img').unlink(missing_ok=True)
+                self.command(arm,b'change sdcard sd.img raw\nsnapshot_blkdev sdcard sd-cow.img qcow2\n','insert')
+            elif self.phase=='insert' and state==b'\x03':
+                self.phase=None
+                if not self.dirty:
+                    self.phase='play'
+                    return self.take(1)
+            return b''
+        except OSError:
+            # The host already has the capture. Keep the original key order.
+            self.phase=None
+            self.dirty=False
+            (self.temp/'storage.warning').write_text('模拟 SD 卡重新载入失败。照片已保存，请重启模拟器后回放。')
+            return self.take(len(self.keys))

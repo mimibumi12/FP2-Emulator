@@ -116,3 +116,20 @@ body[data-view=lcd] .tilt{display:none}
 #switchFirmware{background:#242628;color:#fff}
 #firmwarePanel button:disabled{opacity:.4;cursor:default;transform:none}
 .firmwareActions button:hover:enabled{box-shadow:0 2px 8px #1e212528}
+#sceneInput,#card{width:auto;border-radius:14px;padding:0 9px;font-size:13px;gap:5px;white-space:nowrap}
+#sceneInput svg,#card svg{width:18px;height:18px}
+.mediaPanel{width:412px;outline:none}
+.mediaPanel .title button{width:34px;height:34px;margin-right:-6px;border-radius:50%}
+.mediaPanel .title button:hover,.sourceList button:hover{background:#0001}
+.mediaPanel button:disabled{opacity:.45;cursor:default}
+.sourceList{display:grid;background:white;border-radius:14px;padding:4px}
+.sourceList button{height:48px;border-radius:11px;justify-content:flex-start;padding:0 15px;gap:14px;font-size:14px}
+.sourceList button[aria-pressed=true]{background:#efefee}
+.sourceList button[aria-pressed=true]::after{content:'✓';margin-left:auto}
+.sourceList b{width:21px;height:15px;border-radius:3px;background:#181818}
+.sourceList .chartSample{background:linear-gradient(90deg,#cf6042 25%,#ecbd37 25% 50%,#57a381 50% 75%,#497bb8 75%)}
+#remount{width:100%;height:42px;border-radius:12px;background:#242628;color:white;margin-bottom:10px;font-size:13px;font-weight:500}
+#remote [data-key=COLOR],#remote [data-key=DISPLAY],#remote [data-key=MENU]{font-size:12px;padding:0 10px}
+@media(max-width:980px){#sceneInput span,#card span{display:none}#sceneInput,#card{width:34px;padding:0}}
+@media(max-width:730px){body[data-view=lcd] #remote{left:auto;right:3%;transform:translateY(50%)}}
+#freshPlayback{border-radius:14px;font-size:12px;font-weight:500;white-space:nowrap;width:auto;padding:0 12px;background:#242628;color:white}

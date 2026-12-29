@@ -11,9 +11,11 @@
  <div class="status"><i></i><span id="state" aria-live="polite">载入机身</span><small id="version">FW 1.01</small></div>
  <div class="tools">
  <button id="firmware" title="固件管理" aria-label="固件管理" aria-haspopup="dialog" aria-controls="firmwarePanel"><i data-ico="chip"></i><span>固件</span></button>
+ <button id="sceneInput" title="取景画面" aria-label="取景画面" aria-haspopup="dialog" aria-controls="scenePanel"><i data-ico="picture"></i><span>画面</span></button>
  <button id="readImage" title="导入设置二维码图片" aria-label="导入设置二维码图片"><i data-ico="scan"></i><span>选择图片</span></button>
  <input hidden type="file" id="qrFile" accept="image/png,image/jpeg,image/heic,image/heif">
- <button id="card" title="打开虚拟 SD 卡" aria-label="打开虚拟 SD 卡" data-ico="sd"></button>
+ <button id="freshPlayback" hidden title="重启相机并载入新文件">重启并载入新文件</button>
+ <button id="card" title="虚拟存储" aria-label="虚拟存储" aria-haspopup="dialog" aria-controls="storagePanel"><i data-ico="sd"></i><span>SD</span></button>
  <span class="divider"></span>
  <button id="power" title="电源" aria-label="电源" data-ico="power"></button>
  <button id="restart" title="重新启动" aria-label="重新启动" data-ico="restart"></button>
@@ -43,6 +45,9 @@
    <div class="scale"><button id="minus" aria-label="缩小" data-ico="minus"></button><button id="fit" title="复位视角">100%</button><button id="plus" aria-label="放大" data-ico="plus"></button></div>
  </footer>
  <div id="remote">
+ <button data-key="PLAY" title="原厂回放" aria-label="原厂回放" data-ico="start"></button>
+ <button data-key="DISPLAY" title="显示信息">DISP</button>
+ <button data-key="COLOR" title="色彩模式">COLOR</button>
  <button data-key="MENU" title="菜单 / 返回">MENU</button>
  <button data-key="LEFT" title="左">←</button>
  <button data-key="UP" title="上">↑</button>
@@ -51,7 +56,7 @@
  <button data-key="OK" title="确认">OK</button>
  </div>
  <div id="recording" hidden><i></i><span>00:00</span></div>
- <section id="review" hidden aria-label="SD 卡回放">
+ <section id="review" hidden aria-label="本机文件预览">
    <button id="prevFile" data-ico="prev" aria-label="上一项"></button>
    <div class="fileinfo"><strong></strong><small></small></div>
    <button id="nextFile" data-ico="next" aria-label="下一项"></button>
@@ -63,6 +68,29 @@
    <button id="endReview" data-ico="close" title="返回相机" aria-label="返回相机"></button>
  </section>
  <div id="toast" role="status"></div>
+ <dialog id="scenePanel" class="mediaPanel" aria-labelledby="sceneTitle">
+ <div class="title"><span id="sceneTitle">取景画面</span><button aria-label="关闭" data-ico="close" autofocus></button></div>
+ <p id="sceneLook"></p>
+ <div class="sourceList">
+   <button data-source="chart"><b class="chartSample"></b>色彩测试图</button>
+   <button data-source="image"><i data-ico="picture"></i>选取本机图片…</button>
+   <button data-source="black"><b class="blackSample"></b>黑场</button>
+ </div>
+ <input hidden type="file" id="sceneFile" accept="image/png,image/jpeg,image/heic,image/heif">
+ <p id="sceneNote" role="status">PNG、JPEG、HEIC，最多 32 MB。图片只在本次会话使用。</p>
+ <small>按 COLOR 切换模式。模拟器读取固件的色彩矩阵和曲线，输入图片可能过饱和，无法用于真机校色。</small>
+ </dialog>
+ <dialog id="storagePanel" class="mediaPanel" aria-labelledby="storageTitle">
+ <div class="title"><span id="storageTitle">虚拟存储</span><button aria-label="关闭" data-ico="close" autofocus></button></div>
+ <p id="librarySummary"></p>
+ <div class="firmwareActions">
+  <button id="storageFolder"><i data-ico="folder"></i>在访达中打开</button>
+  <button id="previewFiles"><i data-ico="picture"></i>本机预览</button>
+ </div>
+ <p>拍摄位置跟随相机的 SYSTEM → 记录存储。SD 卡和内部存储独立保存，机内删除或格式化只影响当前虚拟镜像。</p>
+ <button id="remount">重新载入并进入原厂回放</button>
+ <small>原厂 1.01 按播放键自动更新 SD 卡。内置存储需重启载入。机内仅显示视频封面，播放录像请用本机预览。</small>
+ </dialog>
  <dialog id="firmwarePanel" aria-labelledby="firmwareTitle">
  <div class="title"><span id="firmwareTitle">固件管理</span><button id="closeFirmware" aria-label="关闭" data-ico="close" autofocus></button></div>
  <p>用 FP2 1.01 原厂 .BIN 创建同版副本，或导入已提取的 segments 文件夹。自定义固件仅供实验，请确认来源可信。</p>
@@ -77,11 +105,13 @@
  <p>点击 MENU 打开或返回。点后拨轮的四个方向移动，点中心确认。</p>
  <p>切到顶部，点击或沿槽拖动电源和 CINE／STILL 拨杆。</p>
  <p>按住快门即半按，拖到「按下快门」松手才全按。STILL 拍照，CINE 开始或结束录像。也可以直接点 REC。</p>
- <p>点机背回放键查看 SD 卡，左右切换，确认键播放或暂停。点右上角扫码图标选择照片，再进入 SYSTEM → 管理设置 → 读取设置，由相机识别。</p>
+ <p>点「画面」选择测试图或自己的照片。按 COLOR 后用上下键切换色彩，OK 确认。</p>
+ <p>按播放键进入机内回放。DISPLAY 切换信息，前拨轮切换缩略图或放大，MENU 打开 PLAY 菜单。内置存储的新文件需重启载入。</p>
+ <p>点右上角扫码图标选择设置码，再进入 SYSTEM → 管理设置 → 读取设置，由相机识别。</p>
  <p>拖动机身旋转，滚轮缩放。按住拨轮沿圆周转动，或在拨轮上滚动，可翻页或移动选项。</p>
  <p>在机背屏幕上向上拖动展开，向下拖动合拢。也可以用底栏滑块调节角度。双击屏幕放大，再次双击返回。</p>
  <p id="locale">简体中文　从初始菜单使用后拨轮，向左一次、向下两次、确认两次，再向上、向右、确认。</p>
- <small>当前为虚拟机身，无真实取景信号。设置自动保存到本机。电源键待机，再次开机回到原画面。</small>
+ <small>使用模拟画面，曝光与色彩不代表真机。设置自动保存到本机。电源键待机，再次开机回到原画面。</small>
  </dialog>
 </main>
 <script type="module" src="/app.js"></script>

@@ -44,11 +44,13 @@ cp(root/'model.glb',T/'model.glb')
 for f in (root/'web').rglob('*'):
  if f.is_file() and not f.name.startswith('.'):cp(f,T/f.relative_to(root))
 cp(root/'launcher.py',T/'launcher.py')
+cp(root/'studio_image.py',T/'studio_image.py')
 change(root/'bridge.py',T/'bridge.py',[("NATIVE / '.venv/bin/python'","sys.executable")])
 change(root/'qr_image.py',T/'qr_image.py',[("Path(__file__).resolve().parent/'FP2-VM/native/.build/qr-image'","Path(__file__).resolve().parents[2]/'MacOS/qr-image'")])
 change(root/'studio_card.py',T/'studio_card.py',[
  ("shutil.which('ffmpeg',path='/opt/homebrew/bin:/usr/local/bin:/usr/bin')","str(Path(__file__).resolve().parents[2]/'MacOS/ffmpeg')"),
  ("'libx264','-tune','zerolatency','-threads','2','-preset','ultrafast','-crf','18'","'h264_videotoolbox','-allow_sw','1','-realtime','1','-b:v','1M'")])
+cp(nat/'sd_exchange.py',N/'sd_exchange.py')
 cp(nat/'settings.py',N/'settings.py')
 cp(nat/'firmware_store.py',N/'firmware_store.py')
 change(nat/'firmware.py',N/'firmware.py',[("ROOT=Path(os.environ.get('FP2_INPUT',DEFAULT))","ROOT=OUTPUT")])
@@ -70,7 +72,7 @@ for f in (std/'lib-dynload').glob('*.so'):
  cp(f,F/f.name)
 cp(py/'Python',F/'libpython3.13.dylib')
 for p in ['glib/lib/libglib-2.0.0.dylib','gettext/lib/libintl.8.dylib','pcre2/lib/libpcre2-8.0.dylib']:cp(brew/p,F/Path(p).name)
-for f in [src/'qbuild/qemu-system-aarch64',src/'rxbuild/qemu-system-rx',src/'icon-decode',src/'qr-image',assets/'studio-python',assets/'ffmpeg-9.0.2/ffmpeg']:cp(f,M/f.name)
+for f in [src/'qbuild/qemu-system-aarch64',src/'rxbuild/qemu-system-rx',src/'icon-decode',src/'qr-image',src/'studio-image',assets/'studio-python',assets/'ffmpeg-9.0.2/ffmpeg']:cp(f,M/f.name)
 for f,d in [(brew/'python@3.13/LICENSE','Python.txt'),(brew/'glib/LGPL-2.1-or-later.txt','LGPL-2.1.txt'),(brew/'gettext/COPYING','GPL-3.txt'),(brew/'pcre2/LICENCE.md','PCRE2.txt'),(src/'qemu-10.2.0/COPYING','GPL-2.txt'),(src/'qemu-10.2.0/LICENSE','QEMU.txt'),(assets/'ffmpeg-9.0.2/COPYING.LGPLv2.1','FFmpeg.txt'),(site/'fattools-1.1.23.dist-info/METADATA','FATtools.txt'),(site/'hexdump-3.3.dist-info/METADATA','hexdump.txt')]:cp(f,L/d)
 for name in ['qemu-10.2.0-fp2.tar.xz','ffmpeg-9.0.2.tar.xz','build-ffmpeg.sh','build-qemu.sh','Credits.txt']:cp((stage if name.startswith('qemu-') else assets)/name,L/name)
 cp(stage/'guide.txt',dest/'使用说明.txt')

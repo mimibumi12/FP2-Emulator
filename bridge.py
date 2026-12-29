@@ -1,4 +1,4 @@
-"""Local QEMU scanout, settings-image input and simulator SD media."""
+"""Local QEMU scanout, settings-image input and dual simulator media."""
 from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import fcntl
@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT))
 from studio_card import VirtualCard, CardError
 import qr_image
+import studio_image
+from concurrent.futures import ThreadPoolExecutor
 
 NATIVE = ROOT / 'FP2-VM/native'
 sys.path.insert(1, str(NATIVE))
@@ -52,6 +54,8 @@ def run_worker(profile=None, media_root=None):
         card_root = media_root
 
         def __init__(self, temp):
+            from sd_exchange import SDExchange
+            self.exchange = SDExchange(temp, media_root)
             self.keys = temp / 'input'
             self.ack = temp / 'studio.ack'
             self.consumed = self.submitted = 0
@@ -92,6 +96,19 @@ def run_worker(profile=None, media_root=None):
 
         def sync_clocks(self, arm, rx):
             self.check_input()
+            settled = self.consumed == self.submitted and time.monotonic() >= self.settle_until
+            keys = self.exchange.poll(arm, settled)
+            if keys:
+                with self.keys.open('ab') as f:
+                    f.write(keys)
+                self.submitted += len(keys)
+                # A large SD copy may have outlasted the idle timer.
+                if self.since is not None:
+                    self.since = time.monotonic()
+                self.settle_until = time.monotonic() + .38
+                # With dark input the stock P mode can expose for 30 s.
+                if b's' in keys:
+                    self.exposure_until = time.monotonic() + 45
             self.save()
             if self.since is None and self.frame.is_file():
                 self.since = time.monotonic()
@@ -101,6 +118,7 @@ def run_worker(profile=None, media_root=None):
                 self.exposure_until=max(self.exposure_until,(self.since or 0)+55)
             idle = ((self.off and now >= self.settle_until) or
                     (self.since is not None and now - self.since > 12 and now >= self.exposure_until))
+            idle = idle and not self.exchange.pending
             if idle == self.paused:
                 return
             for proc in ((arm,rx) if idle else (rx,arm)):
@@ -122,19 +140,12 @@ def run_worker(profile=None, media_root=None):
                         time.sleep(.012)
                         self.save()
                     self.save()
+                    self.exchange.close()
                     return 0
                 for c in data:
                     if c in b'-+':
                         self.off = c == ord('-')
-                keys = data.translate(None,b'-+!')
-                if keys:
-                    with self.keys.open('ab') as f:
-                        f.write(keys)
-                    self.submitted += len(keys)
-                    self.settle_until = time.monotonic() + .38
-                    # With dark input the stock P mode can expose for 30 s.
-                    if b's' in keys:
-                        self.exposure_until = time.monotonic() + 45
+                self.exchange.queue(data.translate(None,b'-+!'))
                 if self.since is not None:
                     self.since = time.monotonic()
             return None
@@ -148,7 +159,7 @@ def run_worker(profile=None, media_root=None):
 
 class Session:
     """One pair of guest CPUs per window, with a private settings store."""
-    def __init__(self, profile=None):
+    def __init__(self, profile=None, *, chart=False):
         self.profile = None
         self.profile_lock = None
         self.warning = None
@@ -176,14 +187,29 @@ class Session:
         try:
             self.card = VirtualCard(self.profile)
         except OSError:
-            self.warning='SD 目录暂不可用，本次拍摄仅临时保留。'
+            self.warning='存储目录暂不可用，本次拍摄仅临时保留。'
             self.card=VirtualCard(None)
         self.lock = threading.RLock()
         self.base_warning = self.warning
         self.firmware = 'builtin'
+        self.stock_program = True
         self.store = self.profile/'Firmware' if self.profile else None
         self.boot_deadline = None
         self.worker = self.screen = self.stamp = self.pixels = None
+        # Desktop sessions start with a reference chart. Raw diagnostic
+        # sessions retain the black reference used by scanout hash tests.
+        self.source = 'chart' if chart else 'black'
+        self.original = None
+        self.mode = 0
+        self.live = False
+        self.photo_step = 0
+        self.render = ThreadPoolExecutor(max_workers=1)
+        self.pending = None
+        self.rendered = None
+        self.usb = False
+        self.playing = False
+        self.scene_warning = None
+        self.new_photos = False
         self.serial = 0
         self.closed = False
         self.error = None
@@ -209,14 +235,16 @@ class Session:
         with self.lock:
             if self.closed or self.card.proc is not None:
                 raise ValueError('请先结束录像再切换固件。')
+            stock_program = True
             if selected != 'builtin':
                 if not self.store or not re.fullmatch('[a-f0-9]{64}',selected):
                     raise ValueError('固件编号无效。')
                 # Validate before disturbing the current session. The worker
                 # independently checks the actual bytes it consumes.
-                verify(self.store, selected)
+                stock_program = '1002' not in verify(self.store, selected)['changed']
             self._stop()
             self.firmware = selected
+            self.stock_program = stock_program
             self.warning = self.base_warning
             self.start()
             return self.state()
@@ -228,6 +256,7 @@ class Session:
             self.error = None
             self.off = False
             self.submitted = 0
+            self.new_photos = False
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith(('FP2_', 'RX_', 'QEMU_', 'DYLD_', 'PYTHON'))}
             profile = self.profile
@@ -238,7 +267,7 @@ class Session:
                 self.boot_deadline = time.monotonic()+40
             try:
                 self.worker = subprocess.Popen(
-                    [NATIVE / '.venv/bin/python', '-IB', ROOT / 'bridge.py', '--worker',self.card.root,
+                    [NATIVE / '.venv/bin/python', '-IB', ROOT / 'bridge.py', '--worker',self.card.sd_root,
                      *([profile] if profile else [])],
                     cwd=NATIVE, env=env, start_new_session=True, bufsize=0,
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -247,6 +276,10 @@ class Session:
                 self.error = '未能启动本机 FP2 虚拟机，请检查原厂运行环境。'
 
     def _stop(self):
+        self.rendered = self.pending = None
+        self.usb = self.playing = self.live = False
+        self.photo_step = 0
+        self.scene_warning = None
         p = self.worker
         self.worker = self.screen = self.stamp = self.pixels = None
         self.error = None
@@ -289,6 +322,8 @@ class Session:
     def close(self):
         with self.lock:
             self.closed = True
+            self.render.shutdown(wait=False, cancel_futures=True)
+            self.original = None
             try:
                 self.card.close()
             except (OSError,CardError):
@@ -297,6 +332,76 @@ class Session:
             if self.profile_lock:
                 self.profile_lock.close()
                 self.profile_lock = None
+
+    def scene_info(self):
+        return dict(source=self.source, mode=self.mode, look=studio_image.MODES[self.mode],
+                    live=self.live, storage='usb' if self.usb else self.card.storage,
+                    playback=self.playing, newPhotos=self.new_photos)
+
+    def _publish(self, frame):
+        if len(frame) != SCREEN_BYTES:
+            raise ValueError('取景画面尺寸无效。')
+        with tempfile.NamedTemporaryFile(dir=self.screen.parent, delete=False) as tmp:
+            tmp.write(frame)
+        os.replace(tmp.name,self.screen.with_name('scene.next'))
+        self.worker.stdin.write(b'!')  # wake the two guest clocks after idle
+
+    def set_scene(self, source, data=None):
+        with self.lock:
+            if self.closed or self.card.proc:
+                raise CardError('请先结束录像。')
+            if source not in ('chart','image','black') or (source=='image')!=(data is not None):
+                raise ValueError('取景来源无效。')
+            if not self.worker or not self.screen or self.off or not self.pixels:
+                raise CardError('请先打开相机。')
+            profile,screen=studio_image.profile(self.screen),self.screen
+        # Decode without holding the display / key queue lock. An invalid
+        # upload leaves the previous original, preview and capture intact.
+        frame=(bytes(SCREEN_BYTES) if source=='black' else
+               studio_image.prepare(data,profile,preview=True))
+        with self.lock:
+            if self.screen!=screen or self.off or self.card.proc or self.closed:
+                raise CardError('相机状态已改变，请重试。')
+            self._publish(frame)
+            self.source,self.original=source,data
+            self.rendered=(source,profile)
+            self.scene_warning=None
+            return self.scene_info()
+
+    def _scene_tick(self):
+        try:
+            state=self.screen.with_name('scene.state').read_bytes()
+        except FileNotFoundError:
+            return
+        if len(state)!=6 or state[0] not in studio_image.MODES:
+            return
+        self.mode,self.live=state[0],bool(state[1])
+        self.playing=bool(state[3])
+        self.photo_step=int.from_bytes(state[4:6],"little")
+        self.usb=state[2]==1
+        storage='internal' if state[2]==2 else 'sd'
+        if not self.usb and storage!=self.card.storage and not self.card.proc:
+            self.card.select(storage)
+        # Only one decode in flight. Skip stale results after fast scrolling,
+        # replacing a photo, restarting the VM or switching firmware.
+        profile=studio_image.profile(self.screen)
+        target=(self.source,profile)
+        if self.pending:
+            job,screen,requested,original=self.pending
+            if not job.done():
+                return
+            self.pending=None
+            if (screen==self.screen and requested==target and original is self.original
+                    and self.rendered!=target):
+                self.rendered=target
+                try:
+                    self._publish(job.result())
+                    self.scene_warning=None
+                except (OSError,ValueError) as e:
+                    self.scene_warning=str(e) if isinstance(e,ValueError) else '无法送入取景画面。'
+        if self.source!='black' and self.rendered!=target and not self.closed:
+            job=self.render.submit(studio_image.prepare,self.original,profile,True)
+            self.pending=(job,self.screen,target,self.original)
 
     def _refresh(self):
         p = self.worker
@@ -319,6 +424,7 @@ class Session:
         if self.screen is None or self.off:
             return
         try:
+            self._scene_tick()
             st = self.screen.stat()
             if (st.st_ino, st.st_mtime_ns) == self.stamp:
                 return
@@ -354,14 +460,15 @@ class Session:
                     'state':'running','frame':self.serial}
                 info['scanner']=bool(self.screen and self.screen.with_name('qr.active').is_file())
                 info['firmware']=self.firmware
+                info.update(self.scene_info())
                 if after != info['frame'] or time.monotonic() >= deadline:
                     if self.screen and not self.warning:
                         try:
                             self.warning = self.screen.with_name('storage.warning').read_text()
                         except OSError:
                             pass
-                    if self.warning:
-                        info['warning'] = self.warning
+                    if self.warning or self.scene_warning:
+                        info['warning'] = self.warning or self.scene_warning
                     elif self.screen and self.screen.with_name('viewfinder.wait').exists():
                         info['warning'] = '取景未响应。可点右上角重新启动相机，已保存的设置会保留。'
                     return info, self.pixels if after != self.serial else None
@@ -372,16 +479,45 @@ class Session:
             self._refresh()
             return self.serial, None if self.off else self.pixels
 
+    def _media_changed(self):
+        # Only a removable card has a verified change notification. A
+        # closed pipe must not turn a durable capture into a failed save.
+        if self.card.storage=='sd' and self.stock_program:
+            try:
+                if self.worker.stdin.write(b'@')==1:
+                    return
+            except OSError:
+                pass
+        self.new_photos=True
+
     def capture(self, action):
         with self.lock:
             self._refresh()
             if self.off or self.pixels is None or not self.worker:
                 raise CardError('请先打开相机。')
-            if action=='photo':
-                return dict(item=self.card.photo())
-            if action=='record':
-                return self.card.begin()
-            return self.card.finish()
+            if action=='finish':
+                result=self.card.finish()
+                if result.get('item'):
+                    self._media_changed()
+                return result
+            if not self.live:
+                raise CardError('请先返回取景画面。')
+            if self.usb:
+                raise CardError('未模拟 USB 存储，请在 SYSTEM → 记录存储中选择 SD 卡或内部存储。')
+            try:
+                png=(studio_image.black() if self.source=='black' else
+                     studio_image.prepare(self.original,studio_image.profile(self.screen)))
+            except ValueError as e:
+                raise CardError(str(e)) from e
+            with tempfile.NamedTemporaryFile(suffix='.png') as tmp:
+                tmp.write(png)
+                tmp.flush()
+                path=Path(tmp.name)
+                if action=='photo':
+                    item=self.card.photo(path,self.photo_step)
+                    self._media_changed()
+                    return dict(item=item)
+                return self.card.begin(path)
 
     def scan(self, data):
         with self.lock:
@@ -533,6 +669,25 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 return self.reply(422,{'error':'无法读取固件副本，请检查文件是否完整。'})
         path = self.path.partition('?')[0]
+        if path in ('/api/scene/chart','/api/scene/black','/api/scene/image'):
+            sizes=self.headers.get_all('Content-Length',[])
+            upload=path=='/api/scene/image'
+            if (self.headers.get('Transfer-Encoding') or len(sizes)!=1 or
+                    not re.fullmatch(r'[0-9]{1,8}',sizes[0]) or
+                    not (1<=int(sizes[0])<=studio_image.MAX_BYTES if upload else sizes[0]=='0')):
+                return self.reply(413,{'error':'图片需在 32 MB 以内。'})
+            session=self.server.session
+            name=path.rsplit('/',1)[1]
+            try:
+                data=self.rfile.read(int(sizes[0])) if upload else None
+                result=session.set_scene(name,data)
+                return self.reply(200,result)
+            except CardError as e:
+                return self.reply(409,{'error':str(e)})
+            except ValueError as e:
+                return self.reply(422,{'error':str(e)})
+            except OSError:
+                return self.reply(503,{'error':'无法切换取景画面。'})
         if path=='/api/qr':
             sizes=self.headers.get_all('Content-Length',[])
             if (self.headers.get('Transfer-Encoding') or len(sizes)!=1 or
@@ -557,7 +712,7 @@ class Handler(BaseHTTPRequestHandler):
             except CardError as e:
                 return self.reply(409,{'error':str(e)})
             except (OSError,subprocess.SubprocessError):
-                return self.reply(503,{'error':'无法写入 SD 卡，请检查编码器和可用空间。'})
+                return self.reply(503,{'error':'无法写入存储，请检查编码器和可用空间。'})
         if path == '/api/key':
             if self.headers.get_content_type() != 'text/plain':
                 return self.reply(415)
@@ -574,7 +729,10 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError,OSError):
                 return self.reply(503,{'error':'无法读取固件列表。'})
         if path=='/api/card':
-            return self.reply(200,self.server.session.card.state())
+            session=self.server.session
+            with session.lock:
+                info=dict(session.card.state(),persistent=session.profile is not None,usb=session.usb)
+            return self.reply(200,info)
         if path.startswith('/api/media/'):
             return self.serve_media(unquote(path[len('/api/media/'):]))
         if path in ('/api/state','/api/display'):
@@ -614,9 +772,9 @@ class Handler(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
 
-def build_server(profile=None):
+def build_server(profile=None, *, chart=False):
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    httpd.session = Session(profile)
+    httpd.session = Session(profile,chart=chart)
     return httpd
 
 
@@ -624,7 +782,7 @@ if __name__ == '__main__':
     if sys.argv[1:2] == ['--worker']:
         run_worker(Path(sys.argv[3]) if len(sys.argv)>3 else None,Path(sys.argv[2]))
     else:
-        server = build_server()
+        server = build_server(chart=True)
         try:
             server.session.start()
             print(f'http://127.0.0.1:{server.server_port}/', flush=True)

@@ -17,6 +17,9 @@ SOURCE=ROOT.parent/'FP2-Analysis/output/FP2_V101_完整提取/segments'
 
 
 def check(home, runtime, executable):
+    # A first 1002 scanout can precede publication of the scene. Require
+    # the composited reference chart, with or without the blinking ISO.
+    chart=('861fc6e418','8dc23a6917')
     profile=home/'Library/Application Support/FP2 Studio/1002'
     source=home/'自定义测试版'/'segments'
     source.mkdir(parents=True)
@@ -65,7 +68,8 @@ def check(home, runtime, executable):
                 if pixels:
                     serial=info['frame']
                     h=hashlib.sha256(pixels).hexdigest()[:10]
-                    if menu and h in ('d9a7ea3a96','e1f7d38f19'):continue
+                    if menu and (h in chart or h in ('d9a7ea3a96','e1f7d38f19')):continue
+                    if not menu and h not in chart:continue
                     print(active[:8], 'MENU' if menu else 'boot',h,flush=True)
                     return h,pixels
             raise AssertionError((active,h))
@@ -76,7 +80,7 @@ def check(home, runtime, executable):
         demo=install(source.parent)['item']
         assert demo['changed']==['1002']
         assert len(request('firmware')['items'])==3
-        assert wait('builtin')[0] in ('d9a7ea3a96','e1f7d38f19')
+        assert wait('builtin')[0] in chart
         request('key',b'm',204)
         h,stock=wait('builtin',True)
         assert h=='07575be14c'
@@ -86,7 +90,7 @@ def check(home, runtime, executable):
         target=demo['id']
         switched=request('firmware',target.encode())
         assert switched['state']=='starting' and switched['firmware']==target
-        assert wait(target)[0] in ('d9a7ea3a96','e1f7d38f19')
+        assert wait(target)[0] in chart
         request('key',b'm',204)
         h,changed=wait(target,True)
         if '--capture' in sys.argv:
@@ -106,6 +110,22 @@ def check(home, runtime, executable):
         request('key',b'm',204)
         assert wait('builtin',True)[1]==stock
         print('Custom menu, private settings and stock recovery OK',flush=True)
+        # A verified import of the stock BIN has the same SD monitor.
+        assert request('firmware',original['id'].encode())['state']=='starting'
+        wait(original['id'])
+        request('photo',b'')
+        request('key',b'p',204)
+        deadline=time.monotonic()+12
+        while time.monotonic()<deadline:
+            reply=request('display?after='+str(serial))
+            info,pixels=reply if isinstance(reply,tuple) else (reply,None)
+            assert not info.get('newPhotos') and not info.get('warning'),info
+            if pixels:
+                serial=info['frame']
+                if info['playback'] and hashlib.sha256(pixels).hexdigest().startswith('d61b18c968'):
+                    print('Verified import, SD exchange and original playback OK',flush=True)
+                    break
+        else:raise AssertionError('No updated picture from imported firmware')
     finally:
         proc.stdin.close()
         assert proc.wait(timeout=20)==0

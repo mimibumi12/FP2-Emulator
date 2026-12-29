@@ -57,7 +57,7 @@ async function test(browser){
  await page.evaluate(()=>test.cancel())
  await mouse.up()
  await expect('m')
- for(const [name,code] of Object.entries({QS:'q',MODE:'v',COLOR:'c',DISPLAY:'i'})){
+ for(const [name,code] of Object.entries({QS:'q',MODE:'v',COLOR:'c',DISPLAY:'i',PLAY:'p'})){
   await press(await pos(name))
   await expect(code)
   await mouse.up()
@@ -102,7 +102,7 @@ async function test(browser){
   await expect()
  }
  await page.click('button[data-view=lcd]')
- for(const [key,code] of Object.entries({MENU:'m',UP:'u',DOWN:'d',LEFT:'l',RIGHT:'r',OK:'o'})){
+ for(const [key,code] of Object.entries({MENU:'m',PLAY:'p',DISPLAY:'i',COLOR:'c',UP:'u',DOWN:'d',LEFT:'l',RIGHT:'r',OK:'o'})){
   const button=page.locator('[data-key="'+key+'"]')
   const {x,y,width,height}=await button.boundingBox()
   await press([x+width/2,y+height/2])
