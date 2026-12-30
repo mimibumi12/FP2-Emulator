@@ -16,7 +16,7 @@ import studio_image
 from studio_card import VirtualCard
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'FP2-VM/native'))
+sys.path.insert(0,str(ROOT/'hardware/native'))
 import diagnose
 from media import _populate
 from settings import CameraSettings

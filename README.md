@@ -28,4 +28,4 @@
 
 FP2 Studio 是非官方模拟器。取景、曝光和色彩均为模拟效果，不能用于评估真机画质。
 
-[公开版构建与验证](experiments/studio140/PUBLIC.md) · 本地构建完成后，从项目根目录的 `FP2 Studio.app` 启动。
+[公开版构建与验证](docs/BUILD.md) · 本地构建完成后，从项目根目录的 `FP2 Studio.app` 启动。

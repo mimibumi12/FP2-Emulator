@@ -1,5 +1,5 @@
 """Exercise the real Studio worker, loopback API and 1002/2000 display.
-Run with FP2-VM/native/.venv/bin/python -B tests/studio.py from the project.
+Run with hardware/native/.venv/bin/python -B tests/studio.py from the project.
 Uses an isolated settings folder, never the app's user profile.
 """
 import hashlib
@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT),str(ROOT/'FP2-VM/native')]
+sys.path[:0] = [str(ROOT/'src'),str(ROOT/'hardware/native')]
 from bridge import build_server, SCREEN_BYTES
 from settings import NAME, decode
 

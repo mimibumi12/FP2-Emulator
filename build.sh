@@ -20,14 +20,14 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 PLIST
-mkdir -p .checks/Studio.iconset FP2-VM/native/.build
-cc -O3 -Wall -Wextra -dynamiclib FP2-VM/native/firmware_bin.c -o FP2-VM/native/.build/fp2-bin.dylib
-swiftc -O qr_image.swift -o FP2-VM/native/.build/qr-image
-swiftc -O studio_image.swift -o FP2-VM/native/.build/studio-image
-if [ ! -s "$app/Resources/Studio.icns" ] || [ Icon.swift -nt "$app/Resources/Studio.icns" ]; then
-    swift Icon.swift .checks/Studio.iconset
-    iconutil -c icns .checks/Studio.iconset -o "$app/Resources/Studio.icns"
+mkdir -p .local/checks/Studio.iconset hardware/native/.build
+cc -O3 -Wall -Wextra -dynamiclib hardware/native/firmware_bin.c -o hardware/native/.build/fp2-bin.dylib
+swiftc -O app/qr_image.swift -o hardware/native/.build/qr-image
+swiftc -O app/studio_image.swift -o hardware/native/.build/studio-image
+if [ ! -s "$app/Resources/Studio.icns" ] || [ app/Icon.swift -nt "$app/Resources/Studio.icns" ]; then
+    swift app/Icon.swift .local/checks/Studio.iconset
+    iconutil -c icns .local/checks/Studio.iconset -o "$app/Resources/Studio.icns"
 fi
-swiftc -parse-as-library -O Viewer.swift -o .checks/Studio.next
-mv -f .checks/Studio.next "$app/MacOS/FP2Studio"
+swiftc -parse-as-library -O app/Viewer.swift -o .local/checks/Studio.next
+mv -f .local/checks/Studio.next "$app/MacOS/FP2Studio"
 codesign -f -s - "FP2 Studio.app"

@@ -1,6 +1,6 @@
 """Measure Studio input-to-scanout latency with a temporary FP2 1.01 profile.
 
-Run FP2-VM/native/.venv/bin/python -B tests/latency.py from the project root.
+Run hardware/native/.venv/bin/python -B tests/latency.py from the project root.
 Times include the worker pipe, QEMU input queue and original guest processing.
 They exclude HTTP and the rendering of the 3D model.
 """
@@ -11,7 +11,7 @@ import sys
 import tempfile
 from time import monotonic as now, sleep
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'))
 from bridge import Session
 
 

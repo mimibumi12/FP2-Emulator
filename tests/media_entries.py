@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(ROOT),str(ROOT/'FP2-VM/native')]
+sys.path[:0]=[str(ROOT/'src'),str(ROOT/'hardware/native')]
 from media import make_card
 from media_journal import MediaJournal,RECORD
 from studio_card import VirtualCard,media_paths,exclusion_path

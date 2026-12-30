@@ -2,7 +2,7 @@
 
 A stock SYSTEM setting selects USB before the second boot. Only the USB
 fixture has a photo. Verify real playback, then report whether it survives
-a prolonged session. Run with FP2-VM/native/.venv/bin/python.
+a prolonged session. Run with hardware/native/.venv/bin/python.
 """
 from contextlib import closing
 from pathlib import Path
@@ -15,7 +15,7 @@ import studio_image
 from studio_card import VirtualCard
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'FP2-VM/native'))
+sys.path.insert(0,str(ROOT/'hardware/native'))
 from diagnose import check
 from settings import CameraSettings
 

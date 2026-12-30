@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(ROOT),str(ROOT/'FP2-VM/native')]
+sys.path[:0]=[str(ROOT/'src'),str(ROOT/'hardware/native')]
 import studio_sd as sd
 from media import make_image, seed_update
 
@@ -13,7 +13,7 @@ class Card(unittest.TestCase):
     def test_card(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=make_image(tmp,filename='sd.img',end=0x8000000)
-            stock=ROOT/'原厂资料'/sd.BASE.filename
+            stock=ROOT/'.local/原厂资料'/sd.BASE.filename
             seed_update(p,stock)
             with sd.volume(p,'r+b') as root:
                 h=root.mkdir('DCIM').create('sample.JPG')

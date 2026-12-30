@@ -1,5 +1,5 @@
 // Real WebKit gestures, loopback bridge and QEMU in an isolated profile.
-const {webkit}=require(require.resolve('playwright',{paths:[__dirname+'/../.checks']}))
+const {webkit}=require(require.resolve('playwright',{paths:[__dirname+'/../.local/checks']}))
 const {join,resolve}=require('node:path')
 const {spawn,execFileSync}=require('node:child_process')
 const {once}=require('node:events')
@@ -9,14 +9,14 @@ const root=resolve(__dirname,'..')
 async function run(){
  const contents=process.argv[2]&&resolve(process.argv[2],'Contents')
  const runtime=contents?join(contents,'Resources/Runtime'):root
- const python=contents?join(contents,'MacOS/studio-python'):join(runtime,'FP2-VM/native/.venv/bin/python')
+ const python=contents?join(contents,'MacOS/studio-python'):join(runtime,'hardware/native/.venv/bin/python')
  const home=mkdtempSync('/private/tmp/fp2-batt-')
  const env={...process.env,HOME:home}
  const browser=await webkit.launch()
  let proc
  try{
-  execFileSync(python,[join(runtime,'launcher.py'),'--prepare',join(root,'原厂资料/FP2_V101.BIN')],{env,cwd:runtime})
-  proc=spawn(python,['-Bu',join(runtime,'launcher.py')],{env,cwd:runtime})
+  execFileSync(python,[require('./paths.cjs').launcher(runtime),'--prepare',join(root,'.local/原厂资料/FP2_V101.BIN')],{env,cwd:runtime})
+  proc=spawn(python,['-Bu',require('./paths.cjs').launcher(runtime)],{env,cwd:runtime})
   proc.stderr.resume()
   const origin='http://127.0.0.1:'+(await once(proc.stdout,'data'))[0].toString().match(/FP2_PORT=(\d+)/)[1]
   const page=await browser.newPage({viewport:{width:1280,height:840}})

@@ -3,7 +3,7 @@ from pathlib import Path
 import json,sys,time,threading,hashlib,tempfile,urllib.request as u,urllib.error
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parent
-sys.path[:0]=[str(ROOT),str(ROOT/'FP2-VM/native')]
+sys.path[:0]=[str(ROOT/'src'),str(ROOT/'hardware/native')]
 from bridge import build_server
 from settings import NAME,decode
 
@@ -36,7 +36,7 @@ def run(profile):
  try:
   path=profile/NAME
   srv.session.start();poll(lambda s:s['state']=='running',sec=32)
-  photo=(ROOT/'results/虚拟SD与读卡/FP2-A-RICH.png').read_bytes()
+  photo=(ROOT/'tests/fixtures/FP2-A-RICH.png').read_bytes()
   print('outside',api('qr',photo,422).decode())
   press('mluodo');poll(lambda s:s['scanner'])
   print('invalid',api('qr',b'bad image input',422).decode())

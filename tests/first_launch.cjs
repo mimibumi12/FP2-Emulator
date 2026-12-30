@@ -1,5 +1,5 @@
 // Only the native file sheet is simulated. Use the real launcher pipe and QEMU.
-const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.checks']}))
+const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.local/checks']}))
 const {spawn}=require('node:child_process')
 const {createInterface}=require('node:readline')
 const {mkdtempSync,rmSync,existsSync,readdirSync}=require('node:fs')
@@ -10,9 +10,9 @@ async function test(){
  const home=mkdtempSync('/private/tmp/fp2-first-')
  const app=process.argv[2]&&resolve(process.argv[2],'Contents')
  const runtime=app?join(app,'Resources/Runtime'):resolve(__dirname,'..')
- const exec=app?join(app,'MacOS/studio-python'):join(runtime,'FP2-VM/native/.venv/bin/python')
+ const exec=app?join(app,'MacOS/studio-python'):join(runtime,'hardware/native/.venv/bin/python')
  const browser=await webkit.launch()
- const proc=spawn(exec,['-Bu',join(runtime,'launcher.py')],{cwd:runtime,env:{...process.env,HOME:home}})
+ const proc=spawn(exec,['-Bu',require('./paths.cjs').launcher(runtime)],{cwd:runtime,env:{...process.env,HOME:home}})
  const lines=createInterface({input:proc.stdout})[Symbol.asyncIterator]()
  const original=join(home,'Library/Application Support/FP2 Studio/1002/Original')
  try{
@@ -53,14 +53,14 @@ async function test(){
   }
   await pick()
   assert(await page.isEnabled('#firmware'))
-  assert((await pick(join(runtime,'launcher.py'))).error)
+  assert((await pick(require('./paths.cjs').launcher(runtime))).error)
   assert.match(await page.textContent('#toast'),/FP2/)
   for(const action of ['start','restart','stop']){
    const r=await fetch(origin+'/api/'+action,{method:'POST',headers:{Origin:origin},body:''})
    assert.equal((await r.json()).state,'setup')
   }
   assert.equal((await state()).state,'setup')
-  assert((await pick(resolve(__dirname,'../原厂资料/FP2_V101.BIN'))).ready)
+  assert((await pick(resolve(__dirname,'../.local/原厂资料/FP2_V101.BIN'))).ready)
   await page.waitForSelector('body[data-state=running]',{timeout:40000})
   const persistent=app&&existsSync(join(app,'MacOS/native-update-qemu-system-aarch64'))
   assert.equal(await page.textContent('#version'),persistent?'FW 1.01.3288':'FW 1.01')

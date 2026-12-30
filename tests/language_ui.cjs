@@ -1,5 +1,5 @@
 // WebKit, isolated storage, real UI. Switching language must never issue camera commands.
-const {webkit}=require(require.resolve('playwright',{paths:[__dirname+'/../.checks']}))
+const {webkit}=require(require.resolve('playwright',{paths:[__dirname+'/../.local/checks']}))
 const {join,resolve,extname}=require('node:path')
 const assert=require('node:assert/strict')
 const root=process.argv[2]?resolve(process.argv[2],'Contents/Resources/Runtime'):resolve(__dirname,'..')
@@ -20,7 +20,7 @@ async function test(browser){
   if(path==='/api/firmware')return route.fulfill({json:{active:'builtin',writable:true,items:[{name:'FP2 1.01',installed:true,id:'builtin'}]}})
   if(path==='/api/sd')return route.fulfill({json:{native:true,writable:true,exports:[{}],entries:[{name:'个人素材',folder:true}]}})
   if(path.startsWith('/api/'))return route.fulfill({json:{}})
-  const file=path==='/model.glb'?join(root,'model.glb'):join(root,'web',path==='/'?'index.html':path)
+  const file=require('./paths.cjs').resource(root,path)
   const contentType={'.html':'text/html','.css':'text/css','.js':'text/javascript','.glb':'model/gltf-binary','.wav':'audio/wav','.png':'image/png'}[extname(file)]
   return route.fulfill({path:file,contentType})
  })

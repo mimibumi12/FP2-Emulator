@@ -1,5 +1,5 @@
 // Real renderer, launcher and QEMU. Observe pixels without replacing the UI or API.
-const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.checks']}))
+const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.local/checks']}))
 const {spawn,execFileSync}=require('node:child_process')
 const {once}=require('node:events')
 const {mkdtempSync,rmSync}=require('node:fs')
@@ -9,13 +9,13 @@ const assert=require('node:assert/strict')
 async function test(){
  const browser=await webkit.launch()
  const home=mkdtempSync('/private/tmp/fp2-scene-')
- const root=resolve(__dirname,'..'),py=join(root,'FP2-VM/native/.venv/bin/python')
+ const root=resolve(__dirname,'..'),py=join(root,'hardware/native/.venv/bin/python')
  const app=process.argv[3]?resolve(process.argv[3],'Contents'):null
  const runtime=app?join(app,'Resources/Runtime'):root
  const exec=app?join(app,'MacOS/studio-python'):py
- execFileSync(exec,[join(runtime,'launcher.py'),'--prepare',resolve(__dirname,'../原厂资料/FP2_V101.BIN')],
+ execFileSync(exec,[require('./paths.cjs').launcher(runtime),'--prepare',resolve(__dirname,'../.local/原厂资料/FP2_V101.BIN')],
   {cwd:runtime,env:{...process.env,HOME:home}})
- const p=spawn(exec,['-Bu',join(runtime,'launcher.py')],{cwd:runtime,env:{...process.env,HOME:home}})
+ const p=spawn(exec,['-Bu',require('./paths.cjs').launcher(runtime)],{cwd:runtime,env:{...process.env,HOME:home}})
  p.stderr.pipe(process.stderr)
  try{
   const port=(await once(p.stdout,'data'))[0].toString().match(/FP2_PORT=(\d+)/)[1]

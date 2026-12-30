@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import zlib
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 import studio_image as scene
 
 

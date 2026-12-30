@@ -5,7 +5,7 @@ from urllib.request import Request, urlopen
 from contextlib import contextmanager
 
 ROOT=Path(__file__).resolve().parents[1]
-BIN=ROOT/'原厂资料/FP2_V101.BIN'
+BIN=ROOT/'.local/原厂资料/FP2_V101.BIN'
 old,app=[Path(a).resolve()/'Contents' for a in sys.argv[1:3]]
 
 class Client:
@@ -117,7 +117,7 @@ def existing(home):
     sp.run([app/'MacOS/studio-python',app/'Resources/Runtime/launcher.py','--prepare',BIN],
            env=dict(os.environ,HOME=str(home)),check=True)
     prior=Path(sys.argv[3]).resolve()
-    assert prior.is_relative_to(ROOT/'.checks') and prior.name=='Native3290'
+    assert prior.is_relative_to(ROOT/'.local/checks') and prior.name=='Native3290'
     sp.run(['cp','-cR',prior,lab],check=True)
     media=[lab/'NativeSD.img',lab/'System/emmc.img',lab/'Before3290/emmc.img']
     ids=[p.stat().st_ino for p in media]

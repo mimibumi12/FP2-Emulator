@@ -5,7 +5,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-NATIVE=Path(__file__).resolve().parents[1]/'FP2-VM/native'
+NATIVE=Path(__file__).resolve().parents[1]/'hardware/native'
 sys.path.insert(0,str(NATIVE))
 import coldchain as cold
 import firmware

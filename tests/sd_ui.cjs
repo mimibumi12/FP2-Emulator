@@ -1,5 +1,5 @@
 // WebKit drop events, real loopback uploads and two QEMU reboots in a private HOME.
-const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.checks']}))
+const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.local/checks']}))
 const {spawn,execFileSync}=require('node:child_process')
 const {once}=require('node:events')
 const {mkdtempSync,rmSync,statSync,mkdirSync,copyFileSync}=require('node:fs')
@@ -7,8 +7,8 @@ const {join,resolve}=require('node:path')
 const assert=require('node:assert/strict')
 async function run(){
  const app=resolve(process.argv[2],'Contents'),runtime=join(app,'Resources/Runtime')
- const python=join(app,'MacOS/studio-python'),launcher=join(runtime,'launcher.py')
- const bin=resolve(__dirname,'../原厂资料/FP2_V101.BIN')
+ const python=join(app,'MacOS/studio-python'),launcher=require('./paths.cjs').launcher(runtime)
+ const bin=resolve(__dirname,'../.local/原厂资料/FP2_V101.BIN')
  const lab=join(app,'Resources/FP2-3290-Native.fp2sim')
  const home=mkdtempSync('/private/tmp/fp2-sd-'),env={...process.env,HOME:home}
  const card=join(home,'Library/Application Support/FP2 Studio/1002/Native3290/NativeSD256.img')
@@ -18,7 +18,7 @@ async function run(){
   execFileSync(python,[launcher,'--prepare',bin],{cwd:runtime,env})
   const dcim=join(home,'Library/Application Support/FP2 Studio/1002/SD/DCIM/260101_0')
   mkdirSync(dcim,{recursive:true})
-  copyFileSync(resolve(__dirname,'../results/合并版3290/圆环/FP_00001.JPG'),join(dcim,'FP_00001.JPG'))
+  copyFileSync(resolve(__dirname,'../archive/results/合并版3290/圆环/FP_00001.JPG'),join(dcim,'FP_00001.JPG'))
   proc=spawn(python,['-Bu',launcher],{cwd:runtime,env})
   proc.stderr.pipe(process.stderr)
   const exited=once(proc,'exit')

@@ -6,7 +6,7 @@ import sys
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'FP2-VM/native'))
+sys.path.insert(0,str(ROOT/'hardware/native'))
 from firmware import DEFAULT, parts, menu_text_only
 
 

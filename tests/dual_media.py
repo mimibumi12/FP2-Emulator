@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(ROOT),str(ROOT/'FP2-VM/native')]
+sys.path[:0]=[str(ROOT/'src'),str(ROOT/'hardware/native')]
 from FATtools import disk,Volume
 from media import make_card,make_image,SECTOR
 from studio_card import VirtualCard,CardError

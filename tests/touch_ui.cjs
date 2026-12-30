@@ -1,5 +1,5 @@
 // WebKit mouse events → projected LCD → loopback → 1002's own AF box.
-const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.checks']}))
+const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.local/checks']}))
 const {spawn,execFileSync}=require('node:child_process')
 const {once}=require('node:events')
 const {mkdtempSync,rmSync}=require('node:fs')
@@ -11,10 +11,10 @@ async function test(){
  const home=mkdtempSync('/private/tmp/fp2-touch-')
  const app=process.argv[2]&&resolve(process.argv[2],'Contents')
  const runtime=app?join(app,'Resources/Runtime'):resolve(__dirname,'..')
- const exec=app?join(app,'MacOS/studio-python'):join(runtime,'FP2-VM/native/.venv/bin/python')
- execFileSync(exec,[join(runtime,'launcher.py'),'--prepare',resolve(__dirname,'../原厂资料/FP2_V101.BIN')],
+ const exec=app?join(app,'MacOS/studio-python'):join(runtime,'hardware/native/.venv/bin/python')
+ execFileSync(exec,[require('./paths.cjs').launcher(runtime),'--prepare',resolve(__dirname,'../.local/原厂资料/FP2_V101.BIN')],
   {cwd:runtime,env:{...process.env,HOME:home}})
- const p=spawn(exec,['-Bu',join(runtime,'launcher.py')],{cwd:runtime,env:{...process.env,HOME:home}})
+ const p=spawn(exec,['-Bu',require('./paths.cjs').launcher(runtime)],{cwd:runtime,env:{...process.env,HOME:home}})
  p.stderr.pipe(process.stderr)
  try{
   const port=(await once(p.stdout,'data'))[0].toString().match(/FP2_PORT=(\d+)/)[1]

@@ -1,6 +1,6 @@
 // Test the unmodified local server and renderer. A temporary WebKit route
 // observes texture uploads and render submission, never replaces the frames.
-const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.checks']}))
+const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.local/checks']}))
 const {spawn,execFileSync}=require('node:child_process')
 const {once}=require('node:events')
 const {mkdtempSync,rmSync}=require('node:fs')
@@ -12,10 +12,10 @@ async function test(){
  const home=mkdtempSync('/private/tmp/fp2-window-latency-')
  const app=process.argv[2]?resolve(process.argv[2],'Contents'):null
  const runtime=app?join(app,'Resources/Runtime'):resolve(__dirname,'..')
- const py=app?join(app,'MacOS/studio-python'):join(runtime,'FP2-VM/native/.venv/bin/python')
- execFileSync(py,[join(runtime,'launcher.py'),'--prepare',resolve(__dirname,'../原厂资料/FP2_V101.BIN')],
+ const py=app?join(app,'MacOS/studio-python'):join(runtime,'hardware/native/.venv/bin/python')
+ execFileSync(py,[require('./paths.cjs').launcher(runtime),'--prepare',resolve(__dirname,'../.local/原厂资料/FP2_V101.BIN')],
   {cwd:runtime,env:{...process.env,HOME:home}})
- const p=spawn(py,['-Bu',join(runtime,'launcher.py')],{cwd:runtime,env:{...process.env,HOME:home}})
+ const p=spawn(py,['-Bu',require('./paths.cjs').launcher(runtime)],{cwd:runtime,env:{...process.env,HOME:home}})
  p.stderr.resume()
  try{
   const port=(await once(p.stdout,'data'))[0].toString().match(/FP2_PORT=(\d+)/)[1]

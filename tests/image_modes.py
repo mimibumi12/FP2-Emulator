@@ -8,7 +8,7 @@ import tempfile
 import time
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(ROOT),str(ROOT/'FP2-VM/native')]
+sys.path[:0]=[str(ROOT/'src'),str(ROOT/'hardware/native')]
 from bridge import Session
 from settings import NAME,decode
 import studio_image

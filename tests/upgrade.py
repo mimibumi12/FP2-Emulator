@@ -46,7 +46,7 @@ def run(app,home):
 with tempfile.TemporaryDirectory(prefix='studio-upgrade-') as folder:
     home=Path(folder)
     with run(sys.argv[1],home) as (proc,api,wait):
-        path=Path(__file__).resolve().parents[1]/'原厂资料/FP2_V101.BIN'
+        path=Path(__file__).resolve().parents[1]/'.local/原厂资料/FP2_V101.BIN'
         proc.stdin.write(json.dumps({'import':str(path)}).encode()+b'\n')
         proc.stdin.flush()
         assert proc.stdout.readline().startswith(b'FP2_IMPORT=')

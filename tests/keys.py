@@ -1,6 +1,6 @@
 """Exercise burst input against an isolated stock 1.01 guest.
 
-Run FP2-VM/native/.venv/bin/python -B tests/keys.py from the experiment.
+Run hardware/native/.venv/bin/python -B tests/keys.py from the experiment.
 The reference images come from the original 1.01 scanout at shift=3.
 """
 from contextlib import closing
@@ -10,7 +10,7 @@ import sys
 import tempfile
 from time import monotonic, sleep
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'))
 from bridge import Session
 
 MENU = '07575be14c'

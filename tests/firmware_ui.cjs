@@ -1,6 +1,6 @@
 // node tests/firmware_ui.cjs. Exercise the Studio UI in WebKit with local
 // fixtures in place of the native picker and API. No user settings or camera.
-const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.checks']}))
+const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.local/checks']}))
 const {join,extname}=require('node:path')
 const assert=require('node:assert/strict')
 const root=join(__dirname,'..')
@@ -35,7 +35,7 @@ async function test(browser){
    return route.fulfill({json:{state:'starting'}})
   }
   if(path.startsWith('/api/'))return route.fulfill({status:404})
-  const file=path==='/model.glb'?join(root,'model.glb'):join(root,'web',path==='/'?'index.html':path)
+  const file=require('./paths.cjs').resource(root,path)
   const contentType={'.html':'text/html','.css':'text/css','.js':'text/javascript','.glb':'model/gltf-binary'}[extname(file)]
   return route.fulfill({path:file,contentType})
  })

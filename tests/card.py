@@ -13,7 +13,7 @@ from unittest.mock import patch
 from urllib.request import Request, urlopen
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(ROOT),str(ROOT/'FP2-VM/native')]
+sys.path[:0]=[str(ROOT/'src'),str(ROOT/'hardware/native')]
 from bridge import build_server
 from studio_card import VirtualCard, CardError
 from media import make_card

@@ -9,12 +9,12 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/'FP2-VM/native'))
+sys.path.insert(0, str(ROOT/'hardware/native'))
 from firmware import DEFAULT, STOCK, image, parts, segment
 from firmware_store import install, versions, verify
 from media import icon_pixels
 
-STOCK_BIN = ROOT/'原厂资料/FP2_V101.BIN'
+STOCK_BIN = ROOT/'.local/原厂资料/FP2_V101.BIN'
 DEMO = b'FP2 STUDIO DEMO'
 
 

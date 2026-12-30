@@ -6,11 +6,11 @@ from urllib.error import HTTPError
 
 root=Path(__file__).resolve().parents[1]
 app=Path(sys.argv[1]).resolve()/'Contents' if len(sys.argv)>1 else None
-runtime=app/'Resources/Runtime' if app else root
-py=app/'MacOS/studio-python' if app else root/'FP2-VM/native/.venv/bin/python'
+runtime=app/'Resources/Runtime' if app else root/'src'
+py=app/'MacOS/studio-python' if app else root/'hardware/native/.venv/bin/python'
 with tempfile.TemporaryDirectory() as home:
     env=dict(os.environ,HOME=home)
-    subprocess.run([py,runtime/'launcher.py','--prepare',root/'原厂资料/FP2_V101.BIN'],env=env,check=True)
+    subprocess.run([py,runtime/'launcher.py','--prepare',root/'.local/原厂资料/FP2_V101.BIN'],env=env,check=True)
     proc=subprocess.Popen([py,'-Bu',runtime/'launcher.py'],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
     try:
         origin='http://127.0.0.1:'+str(int(proc.stdout.readline().split(b'=')[1]))

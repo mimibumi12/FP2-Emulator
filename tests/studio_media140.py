@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys, tempfile
 root=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(root),str(root/'FP2-VM/native'),str(root/'experiments/native_still')]
+sys.path[:0]=[str(root/'src'),str(root/'hardware/native'),str(root/'tools/native_still')]
 from media import make_image, _populate
 from native_sd import Observer
 from update_media import USER, USER_SIZE, TABLE_LBA, _copy_volume
@@ -11,7 +11,7 @@ def check(temp,internal):
     src=temp/'initial'
     rel=Path('DCIM/260101_0/FP_00001.JPG')
     (src/rel.parent).mkdir(parents=True)
-    reference=(root/'results/合并版3290/圆环/FP_00001.JPG').read_bytes()
+    reference=(root/'archive/results/合并版3290/圆环/FP_00001.JPG').read_bytes()
     (src/rel).write_bytes(reference)
     v=make_image(temp,filename='sd.img',end=TABLE_LBA if internal else 0x8000000)
     _populate(v,src)

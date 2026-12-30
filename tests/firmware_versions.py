@@ -10,14 +10,14 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT/'FP2-VM/native')]
+sys.path[:0] = [str(ROOT/'src'), str(ROOT/'hardware/native')]
 from bridge import Session
 from firmware import DEFAULT, STOCK, parts
 import firmware_bin as package
 import firmware_store as store
 
 
-BIN = ROOT/'原厂资料/FP2_V101.BIN'
+BIN = ROOT/'.local/原厂资料/FP2_V101.BIN'
 LEGACY_ID = '87d808cbbd3b844cd5a3bd13ca86a1985e5925e8e9723a13c133706719bd7d32'
 
 

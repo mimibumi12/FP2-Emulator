@@ -16,7 +16,7 @@ __pycache__/
 *.raw
 *.img
 *.fp2sim
-/FP2-VM/native/.checks/
+/hardware/native/.checks/
 *.dmg
 *.zip
 *.tar.*
@@ -30,40 +30,25 @@ node_modules/
 
 *.npz
 *.npy
-/output/*
-!/output/FP2_GLB/
-/output/FP2_GLB/work/*
-!/output/FP2_GLB/work/*.py
-!/output/FP2_GLB/work/*.cjs
-!/output/FP2_GLB/work/*.txt
-!/output/FP2_GLB/work/report.json
-!/output/FP2_GLB/work/faces
+# Local build environment, compatibility links, research and distributions.
+/.local/
+/archive/
+/output/
+/FP2-VM
+/.checks/
+/原厂资料
+/results/
 
-# Keep only packaging sources from local build workspaces.
-/.checks/*
-!/.checks/studio-1.1/
-/.checks/studio-1.1/*
-!/.checks/studio-1.1/pack.py
-!/.checks/studio-1.1/source.py
-!/.checks/studio-1.1/guide.txt
-!/.checks/studio-1.2/
-/.checks/studio-1.2/*
-!/.checks/studio-1.2/pack.py
-!/.checks/studio-1.2/source.py
-!/.checks/studio-1.2/guide.txt
-!/.checks/packed.zwcrqG/
-/.checks/packed.zwcrqG/*
-!/.checks/packed.zwcrqG/build-ffmpeg.sh
-!/.checks/packed.zwcrqG/build-qemu.sh
-!/.checks/packed.zwcrqG/python.c
-!/.checks/packed.zwcrqG/Credits.txt
+/assets/FP2_GLB/work/*
+!/assets/FP2_GLB/work/*.py
+!/assets/FP2_GLB/work/*.cjs
+!/assets/FP2_GLB/work/*.txt
+!/assets/FP2_GLB/work/report.json
+!/assets/FP2_GLB/work/faces
 
 # Original logs with machine-specific paths
-/FP2-VM/evidence/inspect-byte-entropy.json
-/FP2-VM/evidence/inspect-artifact.json
-/FP2-VM/evidence/oss.json
-/FP2-VM/native/results/rea-0002.json
-/FP2-VM/native/results/rea-1002.json
-/results/启动与按键复测/cine.log
-/results/虚拟SD与读卡/二次进入.log
-/results/虚拟SD与读卡/扫码时序.log
+/hardware/evidence/inspect-byte-entropy.json
+/hardware/evidence/inspect-artifact.json
+/hardware/evidence/oss.json
+/hardware/native/results/rea-0002.json
+/hardware/native/results/rea-1002.json

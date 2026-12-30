@@ -1,5 +1,5 @@
 // Check one firmware manager before and after the on-camera update.
-const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.checks']}))
+const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.local/checks']}))
 const {join,resolve,extname}=require('node:path')
 const assert=require('node:assert/strict')
 const root=resolve(process.argv[2],'Contents/Resources/Runtime')
@@ -19,7 +19,7 @@ async function run(browser){
   if(path==='/api/card')return route.fulfill({json:{recording:false,items:[]}})
   if(path==='/api/firmware')return route.fulfill({json:{active:'builtin',writable:true,items:[{id:'builtin',name:'FP2 '+version,version,installed:true}]}})
   if(path.startsWith('/api/'))return route.fulfill({status:404})
-  const file=path==='/model.glb'?join(root,'model.glb'):join(root,'web',path==='/'?'index.html':path)
+  const file=require('./paths.cjs').resource(root,path)
   const contentType={'.html':'text/html','.css':'text/css','.js':'text/javascript','.glb':'model/gltf-binary'}[extname(file)]
   return route.fulfill({path:file,contentType})
  })

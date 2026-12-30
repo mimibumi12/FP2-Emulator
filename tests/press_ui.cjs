@@ -1,5 +1,5 @@
 // WebKit + real scene geometry. Local API fixtures only, no VM or user profile.
-const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.checks']}))
+const {webkit}=require(require.resolve('playwright',{paths:[__dirname,__dirname+'/../.local/checks']}))
 const {join,extname}=require('node:path')
 const {readFileSync}=require('node:fs')
 const assert=require('node:assert/strict')
@@ -46,7 +46,7 @@ async function test(browser){
   if(path==='/api/display')return route.fulfill({json:{state:'running',firmware:'builtin',frame:0}})
   if(path==='/api/sd')return route.fulfill({json:{entries:[],exports:[],writable:true,native:true}})
   if(path.startsWith('/api/'))return route.fulfill({json:{}})
-  const file=path==='/model.glb'?join(root,'model.glb'):join(root,'web',path==='/'?'index.html':path)
+  const file=require('./paths.cjs').resource(root,path)
   const contentType={'.html':'text/html','.css':'text/css','.js':'text/javascript','.glb':'model/gltf-binary','.wav':'audio/wav'}[extname(file)]
   if(path==='/app.js')return route.fulfill({contentType,body:readFileSync(file,'utf8')+`
    window.test={

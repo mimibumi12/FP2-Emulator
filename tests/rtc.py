@@ -21,7 +21,7 @@ def studio(app,home):
     runtime=app/'Contents/Resources/Runtime'
     cmd=[app/'Contents/MacOS/studio-python','-Bu',runtime/'launcher.py']
     env=dict(os.environ,HOME=str(home))
-    subprocess.run(cmd+['--prepare',ROOT/'原厂资料/FP2_V101.BIN'],env=env,check=True)
+    subprocess.run(cmd+['--prepare',ROOT/'.local/原厂资料/FP2_V101.BIN'],env=env,check=True)
     process=subprocess.Popen(cmd,cwd=runtime,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
     try:
         origin='http://127.0.0.1:'+str(int(process.stdout.readline().split(b'=')[1]))

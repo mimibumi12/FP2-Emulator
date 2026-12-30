@@ -12,7 +12,7 @@ import urllib.request
 import urllib.error
 
 ROOT=Path(__file__).resolve().parents[1]
-BIN=ROOT/'原厂资料/FP2_V101.BIN'
+BIN=ROOT/'.local/原厂资料/FP2_V101.BIN'
 SOURCE=ROOT.parent/'FP2-Analysis/output/FP2_V101_完整提取/segments'
 
 
@@ -135,7 +135,7 @@ def check(home, runtime, executable):
         if '--capture' in sys.argv:
             import PIL.Image
             for label,frame in [('builtin',stock),('custom',changed)]:
-                PIL.Image.frombytes('RGBA',(1024,682),frame,'raw','BGRA').save(ROOT/'.checks/studio-1.1'/(label+'.png'))
+                PIL.Image.frombytes('RGBA',(1024,682),frame,'raw','BGRA').save(ROOT/'.local/checks/studio-1.1'/(label+'.png'))
         assert changed!=stock, 'custom menu was not rendered'
         assert request('firmware')['active']==target
         request('key',b'h',204)
@@ -188,8 +188,8 @@ def check(home, runtime, executable):
 
 
 if __name__=='__main__':
-    runtime=ROOT
-    executable=ROOT/'FP2-VM/native/.venv/bin/python'
+    runtime=ROOT/'src'
+    executable=ROOT/'hardware/native/.venv/bin/python'
     if '--app' in sys.argv:
         app=Path(sys.argv[sys.argv.index('--app')+1]).resolve()/'Contents'
         runtime=app/'Resources/Runtime'

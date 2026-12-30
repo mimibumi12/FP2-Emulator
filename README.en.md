@@ -28,4 +28,4 @@ Use **EN / 中文** to switch the simulator interface. Set the camera menu langu
 
 FP2 Studio is an unofficial simulator. Simulated live view, exposure, and color cannot be used to evaluate real camera image quality.
 
-[Build and verification guide (Chinese)](experiments/studio140/PUBLIC.md) · After building locally, launch `FP2 Studio.app` from the repository root.
+[Build and verification guide (Chinese)](docs/BUILD.md) · After building locally, launch `FP2 Studio.app` from the repository root.

@@ -1,5 +1,5 @@
 // Operate the actual STEP parts in WebKit with the camera switched off.
-const {webkit}=require(require.resolve('playwright',{paths:[__dirname+'/../.checks']}))
+const {webkit}=require(require.resolve('playwright',{paths:[__dirname+'/../.local/checks']}))
 const {join,resolve,extname}=require('node:path')
 const {readFileSync}=require('node:fs')
 const assert=require('node:assert/strict')
@@ -28,7 +28,7 @@ async function test(browser){
   }
   if(path==='/api/display')return route.fulfill({json:{state,firmware:'builtin',frame:0}})
   if(path.startsWith('/api/'))return route.fulfill({json:{}})
-  const file=path==='/model.glb'?join(root,'model.glb'):join(root,'web',path==='/'?'index.html':path)
+  const file=require('./paths.cjs').resource(root,path)
   const contentType={'.html':'text/html','.css':'text/css','.js':'text/javascript','.glb':'model/gltf-binary','.wav':'audio/wav','.png':'image/png'}[extname(file)]
   if(path==='/app.js')return route.fulfill({contentType,body:readFileSync(file,'utf8')+`
    const project=p=>{

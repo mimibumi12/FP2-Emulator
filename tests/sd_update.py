@@ -17,7 +17,7 @@ from media import SECTOR, START, make_card
 from system_disk import inspect, provision, locked
 
 ROOT=Path(__file__).resolve().parents[1]
-SOURCE=ROOT/'原厂资料'/BASE.filename
+SOURCE=ROOT/'.local/原厂资料'/BASE.filename
 
 
 def image_entry(target,full):

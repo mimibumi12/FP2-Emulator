@@ -8,12 +8,12 @@ import unittest
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'FP2-VM/native'))
+sys.path.insert(0,str(ROOT/'hardware/native'))
 import firmware_bin as fw
 import system_disk as system
 import update_media as disk
 
-BIN=ROOT/'原厂资料'/fw.BASE.filename
+BIN=ROOT/'.local/原厂资料'/fw.BASE.filename
 SOURCE=ROOT.parent/'FP2-Analysis/output/FP2_V101_完整提取'
 # Stock 1002 guest CMD25 destinations, independent of the constructor.
 LOCATIONS={'2003':0x7d7e120,'2005':0x7d7e520,'2006':0x7d7e6d4,'2007':0x7d7e800,

@@ -10,7 +10,7 @@ from unittest.mock import patch
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT),str(ROOT/'FP2-VM/native')]
+sys.path[:0] = [str(ROOT/'src'),str(ROOT/'hardware/native')]
 from bridge import Session
 import diagnose
 import firmware
@@ -74,7 +74,7 @@ class StudioStorage(unittest.TestCase):
     def test_guest_write_during_save(self):
         (self.tmp/'settings.in').touch()
         binary = self.tmp/'snapshot'
-        subprocess.run(['cc', '-I', ROOT/'FP2-VM/native',
+        subprocess.run(['cc', '-I', ROOT/'hardware/native',
                         ROOT/'tests/settings_snapshot.c', '-o', binary], check=True)
         subprocess.run([binary], cwd=self.tmp, check=True)
 

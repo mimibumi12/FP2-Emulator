@@ -15,7 +15,7 @@ import system_disk as disk
 from coldchain import LBAS
 
 ROOT=Path(__file__).resolve().parents[1]
-BIN=ROOT/'原厂资料/FP2_V101.BIN'
+BIN=ROOT/'.local/原厂资料/FP2_V101.BIN'
 
 
 def partition(path):
