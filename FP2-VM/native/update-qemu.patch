@@ -1,0 +1,128 @@
+--- a/hw/core/fp2-board.c
++++ b/hw/core/fp2-board.c
+@@ -382,6 +382,7 @@
+                 exit(1);
+             }
+             DeviceState *chip=qdev_new("emmc");
++            qdev_prop_set_uint64(chip,"boot-partition-size",4 * 1024 * 1024);
+             object_property_set_str(OBJECT(chip),"drive","internal",&error_fatal);
+             qdev_realize_and_unref(chip,bus,&error_fatal);
+         }
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -923,7 +923,7 @@
+     uint64_t size;
+     uint64_t sect;
+ 
+-    sd->fp2_fixed = sd_is_emmc(sd) && getenv("FP2_LIVE");
++    sd->fp2_fixed = getenv("FP2_LIVE") != NULL;
+     sd->fp2_length = 0;
+     trace_sdcard_reset();
+     if (sd->blk) {
+@@ -1124,13 +1124,13 @@
+ {
+     trace_sdcard_read_block(addr, len);
+     if (sd->fp2_fixed && sd->blk && sd->current_cmd == 18 &&
+-        len == sizeof(sd->data) && sd_part_offset(sd) == 0 &&
++        len == sizeof(sd->data) && sd_part_offset(sd) == sd->boot_part_size * 2 &&
+         addr < sd->size && len <= sd->size - addr) {
+         uint32_t chunk = MIN(sizeof(sd->fp2_read), sd->size - addr);
+         if (sd->fp2_length < len || addr < sd->fp2_base ||
+             addr - sd->fp2_base > sd->fp2_length - len) {
+             sd->fp2_length = 0;
+-            if (blk_pread(sd->blk, addr, chunk, sd->fp2_read, 0) == 0) {
++            if (blk_pread(sd->blk, addr + sd_part_offset(sd), chunk, sd->fp2_read, 0) == 0) {
+                 sd->fp2_base = addr;
+                 sd->fp2_length = chunk;
+             }
+--- a/hw/core/peripherals.inc
++++ b/hw/core/peripherals.inc
+@@ -32,6 +32,7 @@
+ } jpeg_last;
+ static unsigned playback_revision;
+ #include "rsz.inc"
++#include "im_raw.inc"
+ #include "r2y.inc"
+ #include "sensor.inc"
+ #include "vip.inc"
+@@ -615,7 +616,7 @@
+     }
+     if (jpeg_timer && bank->base==0x16e20000 && size==4) jpeg_write(bank,offset,&value);
+     if (dce_write(bank,offset,value,size) || b2r_write(bank,offset,value,size) ||
+-        rsz_write(bank,offset,value,size)) return;
++        im_raw_write(bank,offset,value,size) || rsz_write(bank,offset,value,size)) return;
+     if (r2y_write(bank,offset,value,size)) return;
+     if (sensor_write(bank,offset,value,size)) return;
+     if (bank->base>=0x1e940000 && bank->base<=0x1ea00000 && offset==0x20004 && value==1) value=0;
+@@ -861,6 +862,7 @@
+             if (getenv("FP2_PIPE")) {
+                 b2r_init(ic,aux_pro);
+                 rsz_init(ic,out);
++                im_raw_init(ic,out);
+             }
+             FP2Bank *ldc=fp_bank("im-aux-15",0x17150000,0x20000);
+             if (getenv("FP2_LDC")) {
+--- a/hw/core/settings.inc
++++ b/hw/core/settings.inc
+@@ -6,12 +6,18 @@
+ // Never restore instruction pages, transient UI state or adjacent logs.
+ #define FP2_ATTR_SIZE 0x35f0
+ 
+-static bool settings_valid(const uint8_t *p)
++static bool settings_layout(const uint8_t *p)
+ {
+     if (ldl_le_p(p+0x2b50)!=0x20260014) return false;
+     for (unsigned i=0;i<6;i++) {
+         if (ldl_le_p(p+0x608*i)!=i+1) return false;
+     }
++    return true;
++}
++
++static bool settings_valid(const uint8_t *p)
++{
++    if (!settings_layout(p)) return false;
+     uint32_t language=ldl_le_p(p+0x332c);
+     return language>=1 && language<=16;
+ }
+@@ -28,7 +34,12 @@
+     const uint8_t *control=memory_region_get_ram_ptr(linux_ddr);
+     if (ldq_le_p(control+0x174f43b8)!=0x400d00c00ULL) return;
+     uint8_t *attr=(uint8_t *)memory_region_get_ram_ptr(panel_ddr)+0xd00c00;
+-    if (!settings_valid(attr)) return;
++    // The updater leaves a complete working bank with language unset.
++    // Only a previously validated battery-backed snapshot can be restored
++    // in this state. Do not publish an unset language or make one up.
++    static bool no_snapshot;
++    if (!settings_valid(attr) && (settings_ready || no_snapshot ||
++        !settings_layout(attr) || ldl_le_p(attr+0x332c)!=0)) return;
+     if (!settings_ready) {
+         // Only Studio sessions explicitly staging an input file opt in.
+         int fd=open("settings.in",O_RDONLY|O_NOFOLLOW);
+@@ -42,6 +53,10 @@
+             memcpy(attr,saved,sizeof(saved));
+             memory_region_set_dirty(panel_ddr,0xd00c00,sizeof(saved));
+         } else {
++            if (!settings_valid(attr)) {
++                no_snapshot=true;
++                return;
++            }
+             memcpy(saved,attr,sizeof(saved));
+         }
+         settings_ready=true;
+--- a/hw/sd/sdhci.c
++++ b/hw/sd/sdhci.c
+@@ -1074,6 +1074,14 @@
+         break;
+     case SDHC_NORINTSTS:
+         ret = s->norintsts | (s->errintsts << 16);
++        /* 1.01 eMMC polled ADMA: the physical command response precedes
++         * the end of the data phase. Short DMA can finish synchronously
++         * in QEMU. Defer visibility, preserving both W1C events and never
++         * adding a completion bit. Interrupt mode and SD are independent. */
++        if ((s->capareg & 0x10000000) && !s->norintsigen &&
++            (s->trnmod & SDHC_TRNS_DMA) && (ret & SDHC_NIS_CMDCMP)) {
++            ret &= ~SDHC_NIS_TRSCMP;
++        }
+         break;
+     case SDHC_NORINTSTSEN:
+         ret = s->norintstsen | (s->errintstsen << 16);

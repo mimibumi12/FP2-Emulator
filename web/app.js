@@ -580,7 +580,7 @@ async function poll(){
   const snapshot=r.headers.get('X-FP2-State')
   const info=snapshot?JSON.parse(snapshot):await r.json()
   if(ticket!==revision)return
-  firmware.update(info.firmware)
+  firmware.update(info.firmware,info.firmwareVersion)
   media.update(info)
   media.scanner(info.scanner&&info.state==='running')
   if(info.warning&&info.warning!==shownWarning){shownWarning=info.warning;toast(info.warning,6000)}

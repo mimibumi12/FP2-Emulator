@@ -18,11 +18,12 @@ def counts(path):
 
 
 @contextmanager
-def companion(temp, record, limit):
+def companion(temp, record, limit, raw=None):
     if 'LINK' not in record['models'].split():
         yield
         return
-    raw=segment('2000')
+    if raw is None:
+        raw=segment('2000')
     wires=temp/'wires'
     wires.write_bytes(bytes(4096))
     (temp/'rx.bin').write_bytes(b'\xff'*0x60000+raw)
@@ -31,6 +32,16 @@ def companion(temp, record, limit):
           '-display','none','-serial','none','-monitor','stdio','-nic','none',
           '-d','guest_errors','-D','rx.log']
     env=dict(os.environ,FP2_RX='1',FP2_LINK='1',RX_RIIC='1',RX_BATTERY='1',RX_STANDBY='1')
+    env.pop('RX_FLASH',None)
+    env.pop('RX_DATA_FLASH',None)
+    env.pop('FP2_UPDATE_DISK',None)
+    # Only the dedicated, locked lab has a writable code-flash device.
+    if record.get('rx_flash'):
+        env['RX_FLASH']=str(record['rx_flash'])
+        env['FP2_UPDATE_DISK']='1'
+        data=Path(record['rx_flash']).with_name('rx-data.img')
+        if data.exists():
+            env['RX_DATA_FLASH']=str(data)
     if 'INPUTS' in record['models'].split():
         env['FP2_INPUTS']='1'
     with (temp/'rx.out').open('wb') as out, subprocess.Popen(

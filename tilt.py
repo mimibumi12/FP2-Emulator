@@ -8,8 +8,10 @@ STEP = ROOT/'原厂资料/Sigma_FP2_LCD90degree_without_cover_ver1.STEP'
 DIGEST = '789c6a99ce92c25386f1f25989e499eedab9179b5bda5a683f80ff60ff45433a'
 CACHE = ROOT/'output/FP2_GLB/work/rear90.npz'
 # SolidWorks has united the shells. Traverse the original OCC face order.
-OLD = [(311,653),(667,829),(1098,1100),(1124,1154),(1193,1201),
-       (1208,1214),(1216,1362)]
+# The open well (6011) already covers the closed floor (4742, 4750)
+# at Z=14.5 mm. Keep its matching hinge returns only once as well.
+OLD = [(311,653),(667,829),(1098,1100),(1124,1154),(1156,1156),
+       (1159,1164),(1192,1362),(4742,4742),(4750,4751)]
 NEW = [(325,1303),(5969,6000),(6011,7641)]
 ARM = [(6091,6118),(6615,6615),(6629,6674),(6677,6681),
        (6726,6738),(7246,7255),(7257,7257),(7260,7340),(7352,7375),

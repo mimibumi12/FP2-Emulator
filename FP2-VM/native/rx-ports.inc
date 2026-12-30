@@ -1,8 +1,11 @@
 // RX diagnostic I/O and virtual pin latches
 #include "hw/irq.h"
 #include "wire.inc"
+#include "rx-flash.inc"
 static QEMUTimer *wire_poll;
 static uint32_t last_req,last_clock;
+static uint32_t pa4_edges,pa4_level;
+static bool pa4_sampled;
 static unsigned tx_pos,rx_pos,spi_len;
 static uint8_t tx_fifo[16],rx_fifo[16];
 static bool pending_address, pending_index;
@@ -74,7 +77,7 @@ static void riic_byte_received(void *opaque)
     rx_regs[0x8309]|=0x20;
     qemu_irq_raise(qdev_get_gpio_in(DEVICE(rx_icu),247));
 }
-static void rx_wire_poll(void *opaque)
+static void rx_wire_step(void)
 {
     uint32_t request=wire_read(requests);
     if (request!=last_req) {
@@ -84,9 +87,16 @@ static void rx_wire_poll(void *opaque)
     }
     uint32_t clock=wire_read(transactions);
     if (clock!=last_clock && wire_read(spi_enabled) && wire_read(armed)) {
-        unsigned index=rx_pos++;
-        rx_fifo[index]=wire_read(arm_byte);
-        wire_set(sub_byte,tx_fifo[index]);
+        unsigned n=wire_read(clocks)==4 ? 4 : 1;
+        if (n>spi_len-rx_pos || clock-last_clock!=n) return;
+        if (n==4) {
+            stl_le_p(rx_fifo+rx_pos,wire_read(arm_word));
+            wire_set(sub_word,ldl_le_p(tx_fifo+rx_pos));
+        } else {
+            rx_fifo[rx_pos]=wire_read(arm_byte);
+            wire_set(sub_byte,tx_fifo[rx_pos]);
+        }
+        rx_pos+=n;
         last_clock=clock;
         if (rx_pos==spi_len) {
             rx_regs[0x8383]|=0x80;
@@ -97,10 +107,17 @@ static void rx_wire_poll(void *opaque)
         }
         wire_set(duplex,clock);
     }
+}
+static void rx_wire_poll(void *opaque)
+{
+    rx_wire_step();
     timer_mod(wire_poll,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+50000);
 }
 static uint64_t rx_io_read(void *opaque, hwaddr addr, unsigned size)
 {
+    // The SRAM updater polls its own RSPI status without interrupts.
+    // Service an actual pending transfer here as well as on the idle timer.
+    if (wire && spi_len==16 && addr==0x8383) rx_wire_step();
     if ((addr==0xc043 || addr==0xc04e) && traced[addr]<60) {
         fprintf(stderr,"RX_PIN %x %" PRId64 "\n",(unsigned)addr,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
         traced[addr]+=2;
@@ -151,12 +168,59 @@ static uint64_t rx_io_read(void *opaque, hwaddr addr, unsigned size)
         }
         inputs ^= virtual_input[port];
         if (wire && port==10) {
-            inputs=(inputs & ~16u) | (wire_read(request)<<4);
+            // Both levels and missed boundaries come from a single atomic
+            // observation: the line starts low and each transition increments.
+            uint32_t edges=wire_read(requests);
+            unsigned level=edges&1;
+            // In polling mode the two QEMU processes may be scheduled
+            // around an entire PA4 frame boundary. Preserve one real
+            // low-high-low pulse rather than losing both transitions.
+            bool burst=rx_regs[0x838b]==0x23;
+            bool enabled=rx_regs[0x8380]&0x40;
+            if (burst && enabled && pa4_level) {
+                // The RAM loop samples deassertion both while polling
+                // the data register and at end-of-frame. Keep the observed
+                // high level until the driver closes this transfer.
+                level=1;
+                edges=pa4_edges;
+            } else if (pa4_sampled && !level && !pa4_level &&
+                       (uint32_t)(edges-pa4_edges)>=2) {
+                level=1;
+                edges--;
+            }
+            pa4_sampled=true;
+            pa4_edges=edges;
+            pa4_level=level;
+            // 0x356 waits for PA4 before re-enabling RSPI. Reads in the
+            // previous receive loop (0x5c6) cannot arm the next burst.
+            if (level || !(rx_regs[0x8380]&0x40))
+                wire_set(rx_request_sampled,edges);
+            inputs=(inputs & ~16u) | (level<<4);
             wire_count(reads);
         }
         return (rx_regs[0xc020+port] & direction) | (inputs & ~direction);
     }
     return ldn_le_p(rx_regs+addr,size);
+}
+// The 2000 firmware's power sequencer arms compare A at +0x744e,
+// waits on the event posted by IRQ 129, then stops it at +0x74c8.
+// Its delay routine +0xa375 uses 500 counts per millisecond on this clock.
+static QEMUTimer *rx_compare;
+static void rx_compare_arm(void)
+{
+    timer_del(rx_compare);
+    if (!(rx_regs[0x8680]&0x40) || rx_regs[0x8600]!=0x22) return;
+    unsigned count=lduw_le_p(rx_regs+0x8610);
+    unsigned match=lduw_le_p(rx_regs+0x8618);
+    unsigned ticks=((match-count)&65535)+1;
+    timer_mod(rx_compare,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+2000ULL*ticks);
+}
+static void rx_compare_tick(void *opaque)
+{
+    stw_le_p(rx_regs+0x8610,0);
+    rx_regs[0x860a]|=1;
+    if (rx_regs[0x8608]&1) qemu_irq_pulse(qdev_get_gpio_in(DEVICE(rx_icu),129));
+    rx_compare_arm();
 }
 static void rx_io_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
@@ -177,10 +241,17 @@ static void rx_io_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
             wire_count(ready_edges);
         }
     }
+    if (wire && addr==0x8383) {
+        // Error flags clear on zero. FIFO ready flags belong to hardware.
+        rx_regs[addr]&=(val|0xf2);
+        return;
+    }
     if (wire && addr==0x8380) {
         wire_set(spi_enabled,(val>>6)&1);
         if ((val&0x40) && !(rx_regs[0x8380]&0x40)) {
-            spi_len=1u<<(rx_regs[0x838b]&3);
+            // SPDCR 0x20 in the byte driver; 0x23 in the RAM updater,
+            // which writes and reads four successive longwords per burst.
+            spi_len=rx_regs[0x838b]==0x23 ? 16 : 1u<<(rx_regs[0x838b]&3);
             rx_regs[0x8383]|=0x20;
             if (val&0x20) qemu_irq_pulse(qdev_get_gpio_in(DEVICE(rx_icu),46));
         } else if (!(val&0x40)) {
@@ -263,6 +334,7 @@ static void rx_io_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     } else {
         stn_le_p(rx_regs+addr,size,val);
     }
+    if (addr==0x8680 || addr==0x8600 || addr==0x8610 || addr==0x8618) rx_compare_arm();
     if (addr>=0x8300 && addr<0x8320) riic_irq();
 }
 static const MemoryRegionOps rx_port_ops={

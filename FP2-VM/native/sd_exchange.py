@@ -1,6 +1,7 @@
 """Exchange a private Studio SD image using the board's card-detect interrupt."""
 from concurrent.futures import ThreadPoolExecutor
 import time
+import os
 
 from media import make_card
 from media_journal import MediaJournal
@@ -48,7 +49,7 @@ class SDExchange:
         if not self.root.is_dir() or self.root.is_symlink():
             raise OSError('SD directory unavailable')
         self.incoming.mkdir(exist_ok=True)
-        make_card(self.incoming,self.root)
+        make_card(self.incoming,self.root,update_bin=os.getenv('FP2_SD_UPDATE'))
 
     def command(self,arm,data,phase):
         arm.stdin.write(data)

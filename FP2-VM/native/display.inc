@@ -15,7 +15,7 @@ static bool live_panel;
 // straight-alpha RGBA4444 planes. Keep the diagnostic black scanout intact.
 static uint8_t scene[1024*682*4];
 static bool scene_loaded, scene_visible, scene_changed;
-static unsigned scene_step, scene_top, scene_end;
+static unsigned scene_step, scene_top, scene_end, scene_dx;
 static uint8_t scaled_scene[sizeof(scene)];
 static uint8_t playback[sizeof(scene)];
 static bool playing, playback_loaded;
@@ -73,6 +73,23 @@ static bool load_bgra(const char *name, uint8_t *frame)
 static void scale_scene(void)
 {
     memset(scaled_scene,0,sizeof(scaled_scene));
+    // For a narrow RSZ output, the full source is sampled along X.
+    // DISP centers it on a wider scanout. Keep OSD coordinates untouched.
+    if (scene_dx) {
+        unsigned width=(1024*16384+scene_dx/2)/scene_dx;
+        unsigned left=(1024-width)/2;
+        for (unsigned y=scene_top;y<scene_end;y++) {
+            const uint8_t *src=scene+4096*y;
+            uint8_t *dst=scaled_scene+4096*y+left*4;
+            for (unsigned x=0;x<width;x++,dst+=4) {
+                unsigned q=((2*x+1)*scene_dx-16384)/2;
+                unsigned i=MIN(q>>14,1023u), j=MIN(i+1,1023u);
+                for (unsigned c=0;c<4;c++)
+                    dst[c]=rsz_lerp(src[4*i+c],src[4*j+c],(q>>6)&255);
+            }
+        }
+        return;
+    }
     for (unsigned y=scene_top;y<scene_end;y++) {
         int q=((int)y*2-681)*(int)scene_step/2+681*8192;
         q=CLAMP(q,0,681*16384);
@@ -86,14 +103,40 @@ static void scale_scene(void)
 
 static unsigned scene_geometry(const uint8_t *attr, bool cine)
 {
-    unsigned step=0, top=cine?53:0, end=682-top;
+    unsigned step=0, dx=0, top=cine?53:0, end=682-top;
     uint32_t setting=ldl_le_p(attr+0x2db4);
-    if (setting && setting<=8 && rsz_bank) {
+    // The 1.01 test program adds one selectable ratio. The setting
+    // alone never selects a scale: accept only actual RSZ/DISP writes.
+    bool enabled=setting && setting<=9;
+    if (enabled && rsz_bank) {
         const uint8_t *core=rsz_bank->bytes+0x23200;
         unsigned dy=ldl_le_p(core+0x14);
         uint32_t window=disp[0x4208/4], origin=disp[0x42c4/4];
         unsigned rows=window>>16, first=origin>>16;
-        if (ldl_le_p(core+0x10)==0x4000 && dy>0x4000 && dy<=0x8000 &&
+        // A step below unity consumes fewer input lines per output row.
+        // Require a centered input window so an incomplete reconfiguration
+        // cannot be mistaken for a vertical de-squeeze.
+        bool scale=dy>0x4000 && dy<=0x8000;
+        if (dy>=0x2000 && dy<0x4000) {
+            unsigned height=ldl_le_p(core+0x30);
+            unsigned start=ldl_le_p(core+0x0c);
+            scale=height>=rows && height<=1068 &&
+                  start==0x8000+(1067*0x4000-(height-1)*dy)/2;
+        }
+        unsigned sx=ldl_le_p(core+0x10), w=window&65535, x=origin&65535;
+        // Require the reciprocal Q14 step, full-height raster, centered
+        // X sample phase and a matching DISP window before switching axes.
+        bool narrow=w>=800 && w<1600 && 2*x+w==1600 &&
+                    sx==(1600*16384+w/2)/w && dy==0x4000 &&
+                    ldl_le_p(core+0x2c)==w && ldl_le_p(core+0x30)==1068 &&
+                    ldl_le_p(core+0x08)==0x8000+(1599*0x4000-(w-1)*sx)/2 &&
+                    ldl_le_p(core+0x0c)==0;
+        if (narrow && disp[0x42c0/4]==0x04280640 && rows && 2*first+rows==1064) {
+            dx=sx;
+            step=(w*16384+800)/1600;
+            top=(first*682+532)/1064;
+            end=682-top;
+        } else if (sx==0x4000 && scale &&
             ldl_le_p(core+0x2c)==1600 && disp[0x42c0/4]==0x04280640 &&
             (window&65535)==1600 && !(origin&65535) && rows && first+rows<=1064) {
             step=dy;
@@ -103,8 +146,9 @@ static unsigned scene_geometry(const uint8_t *attr, bool cine)
     }
     // Reprogramming the sensor temporarily resets the scaler to unity.
     // Keep the latched picture until the enabled scaler has a valid window.
-    if (!step && setting && setting<=8 && scene_step) return scene_step;
-    if (step!=scene_step || top!=scene_top || end!=scene_end) {
+    if (!step && enabled && scene_step) return scene_step;
+    if (step!=scene_step || top!=scene_top || end!=scene_end || dx!=scene_dx) {
+        scene_dx=dx;
         scene_step=step;
         scene_top=top;
         scene_end=end;
@@ -118,7 +162,7 @@ static unsigned scene_geometry(const uint8_t *attr, bool cine)
 
 static void scene_poll(void)
 {
-    static uint8_t last[8]={255,255,255,255};
+    static uint8_t last[11]={255,255,255,255};
     static int64_t next;
     if (ack_fd<0 || !linux_ddr || !panel_ddr) return;
     const uint8_t *ram=memory_region_get_ram_ptr(linux_ddr);
@@ -139,12 +183,16 @@ static void scene_poll(void)
     // +0x3160 can change independently when browsing the other volume.
     uint32_t storage=ldl_le_p(attr+0x3308);
     unsigned step=preview && sensor_sync[0].active ? scene_geometry(attr,cine) : scene_step;
-    uint8_t state[8]={mode<=12 ? mode : 0, live && sensor_sync[0].active, storage<=2 ? storage : 1, play};
+    uint8_t state[sizeof(last)]={mode<=12 ? mode : 0, live && sensor_sync[0].active, storage<=2 ? storage : 1, play};
     if (live && !cine) stw_le_p(state+4,step);
     // Stock SYSTEM > File Name/Number: independent STILL and CINE
     // settings. Publish with the active drive, never write guest counters.
     state[6]=ldl_le_p(attr+0x3404)==1;
     state[7]=ldl_le_p(attr+0x3560)==1;
+    // Stock CINE editor commits the camera letter and reel number
+    // separately. Never publish the tentative, highlighted list row.
+    state[8]=attr[0x355c];
+    stw_le_p(state+9,lduw_le_p(attr+0x355e));
     // The UI switches before DISP replaces the last decoded NV12 pair.
     // Continue to scan that pair until the sensor starts or the slot changes.
     unsigned slot=(disp[0x4260/4]>>8)&3;

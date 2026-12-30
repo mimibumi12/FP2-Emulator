@@ -233,7 +233,7 @@ class VirtualCard:
             return None
         return p
 
-    def _destination(self,video,reset):
+    def _destination(self,video,reset,reel="A001"):
         if self.closed or not self.ffmpeg:
             raise CardError('无法启动本地影像编码器。')
         if self.proc:
@@ -258,12 +258,12 @@ class VirtualCard:
         if not reset:
             paths.extend(media_paths(other,include_removed=True))
         if video:
-            # Studio still records the stock A001 reel. Other camera IDs
-            # and reels are playable, but don't consume this reel's numbers.
-            clip=1+max((int(p.name[5:8]) for p in paths if p.name.startswith('A001_')),default=0)
+            if not re.fullmatch(r'[A-Z][0-9]{3}',reel) or reel[1:]=='000':
+                raise CardError('相机 ID 或卷号无效。')
+            clip=1+max((int(p.name[5:8]) for p in paths if p.name.startswith(reel+'_')),default=0)
             if clip>999:
-                raise CardError('A001 的剪辑编号已用尽。')
-            target=self.root/'CINEMA'/f'A001_{clip:03d}_{day:%Y%m%d}.MOV'
+                raise CardError(f'{reel} 的剪辑编号已用尽。')
+            target=self.root/'CINEMA'/f'{reel}_{clip:03d}_{day:%Y%m%d}.MOV'
         else:
             date=f'{day:%y%m%d}'
             groups='_ABCDEFGHIJKLMNOPQRSTUVWXYZ'
@@ -290,10 +290,12 @@ class VirtualCard:
         os.link(temp,target)  # same volume, atomic and never overwrites a take
         return self._describe(target)
 
-    def photo(self,source=None,step=0,*,reset=False):
+    def photo(self,source=None,step=0,*,reset=False,encoded=None):
         with self.lock:
             target,free=self._destination(False,reset)
-            if source is not None:
+            if encoded is not None:
+                data=encoded
+            elif source is not None:
                 from studio_image import jpeg
                 try:
                     data=jpeg(Path(source).read_bytes(),step)
@@ -313,17 +315,20 @@ class VirtualCard:
                 temp.flush()
                 return self._publish(Path(temp.name),target)
 
-    def begin(self,source=None,*,reset=False):
+    def begin(self,source=None,*,reset=False,prepared=None,reel="A001"):
         with self.lock:
-            self.target,free=self._destination(True,reset)
+            self.target,free=self._destination(True,reset,reel)
             from studio_image import video_pair,black
             try:
-                if source is None:
-                    png=black()
+                if prepared is not None:
+                    frame,jpeg=prepared
                 else:
-                    with Path(source).open('rb') as src:
-                        png=src.read((48<<20)+1)
-                frame,jpeg=video_pair(png)
+                    if source is None:
+                        png=black()
+                    else:
+                        with Path(source).open('rb') as src:
+                            png=src.read((48<<20)+1)
+                    frame,jpeg=video_pair(png)
                 cover=_movie_cover(jpeg)
             except ValueError as exc:
                 raise CardError(str(exc)) from exc

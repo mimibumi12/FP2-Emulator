@@ -1,6 +1,6 @@
 from pathlib import Path
 import struct,hashlib,os
-from firmware_bin import NAME, ORIGINAL, read_region
+from firmware_bin import BASE, NAME, ORIGINAL, read_region
 PROJECT=Path(__file__).resolve().parents[2]
 OUTPUT=PROJECT/'output'
 ANALYSIS=PROJECT.parent/'FP2-Analysis/output'
@@ -10,10 +10,10 @@ DEFAULT=next((p for p in (OUTPUT, FULL, ANALYSIS/'FP2_V101_重新提取',
                           OUTPUT/'FP2_V101_完整提取', OUTPUT/'FP2_V101_重新提取')
               if (p/'segments/1002.bin').is_file()), FULL)
 ROOT=ORIGINAL if os.environ.get('FP2_STUDIO_BIN') else Path(os.environ.get('FP2_INPUT',DEFAULT))
-EXPECTED={'0002':'cd3780fa9719ddfe3a49bb28a4a3df689211ff61e9a137ca9fdb204cb4738830','1002':'2f6ede5bb948256357e8e8faba8ad381f4362084d52c2b6cb49ef38bca0aaa08'}
-RX_SHA='49eef35b976d194b6471705b7b6202b71c6f7d738cec2d72c5614f141b184f22'
-ICON_SHA='fa708047c3581a361342ef0f6319c9cad3b9276db315aa919de206ecef5c5436'
-STOCK={'1002':EXPECTED['1002'],'2000':RX_SHA,'3004':ICON_SHA}
+EXPECTED={'0002':'cd3780fa9719ddfe3a49bb28a4a3df689211ff61e9a137ca9fdb204cb4738830',BASE.image:BASE.stock[BASE.image]}
+STOCK=BASE.stock
+RX_SHA=STOCK['2000']
+ICON_SHA=STOCK['3004']
 
 def segment(n):
     package=os.environ.get('FP2_STUDIO_PACKAGE')
@@ -24,7 +24,7 @@ def segment(n):
 
 def original_segment(root,n):
     if root == ORIGINAL or (root/NAME).exists():
-        return read_region(root/NAME,n,STOCK[n])
+        return read_region(root/NAME,n)
     expected=STOCK[n] if n in STOCK else EXPECTED[n]
     b=(root/'segments'/(n+'.bin')).read_bytes()
     if hashlib.sha256(b).hexdigest()!=expected:raise ValueError('Unrecognized input')
@@ -61,7 +61,10 @@ if __name__=='__main__':
             print(p,{k:v if k in ('model','compatible','bootargs') else v.hex(' ',4) for k,v in x.items() if k in ('model','compatible','bootargs','reg')})
         elif 'reg' in x and 'compatible' in x:print(p,x['reg'].hex(' ',4)[:36],x['compatible'].split(b'\x00')[0].decode())
 def parts(n):
-    b=image(n); result=[];i=0
+    return split_image(image(n))
+
+def split_image(b):
+    result=[];i=0
     while i<len(b):
         sig,kind,length=struct.unpack_from('<8sII',b,i)
         if sig!=b'MILBEAUT' or kind>>16!=len(result) or i+16+length>len(b):raise ValueError('unexpected part')

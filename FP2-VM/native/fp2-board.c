@@ -44,7 +44,19 @@ static void missing(hwaddr addr, unsigned size, bool write)
     exit(24);
 }
 static uint64_t rd(void *opaque,hwaddr addr,unsigned size)
-{missing(addr,size,false);return 0;}
+{
+    // FP2 1.01 / 1002: the text-only selector tests its optional icon
+    // table at +0x46d1a4 but also probes it at +0x46d2a8 when NULL.
+    // The A..Z and 001..999 lists only index words 0..998. Model a
+    // pulled-high open bus for this probe alone. Do not map page zero.
+    if (addr<=998*4 && !(addr&3) && size==4 && current_cpu &&
+        getenv("FP2_CARD") &&
+        CPU_GET_CLASS(current_cpu)->get_pc(current_cpu)==0x4d346d2a8ULL) {
+        return UINT32_MAX;
+    }
+    missing(addr,size,false);
+    return 0;
+}
 static void wr(void *opaque,hwaddr addr,uint64_t data,unsigned size)
 {
     // Studio: the RTOS event notifier stores a 32-bit result to physical

@@ -1,5 +1,5 @@
 """Local QEMU scanout, settings-image input and dual simulator media."""
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import fcntl
 import re
@@ -45,6 +45,12 @@ def run_worker(profile=None, media_root=None):
     # limits before exec. Pipe EOF also stops both VMs if the UI goes away.
     sys.path.insert(0,str(NATIVE))
     pipe = sys.stdout
+    system = Path(os.environ['FP2_SYSTEM_DISK']) if os.getenv('FP2_SYSTEM_DISK') else None
+    update_board = system and (system/'emmc.img').exists()
+    native_sd = update_board and os.getenv('FP2_NATIVE_SD')=='1'
+    if native_sd:
+        sys.path.append(str(ROOT/'experiments/native_still'))
+    cycle = 0
 
     class Viewer:
         # Only Studio opts into the early input clock and the private
@@ -56,6 +62,13 @@ def run_worker(profile=None, media_root=None):
         def __init__(self, temp):
             from sd_exchange import SDExchange
             self.exchange = SDExchange(temp, media_root)
+            self.observers = []
+            if native_sd:
+                from native_sd import Observer
+                self.observers.append(Observer(temp, media_root))
+                if os.getenv('FP2_STUDIO_CAMERA')=='1':
+                    self.observers.append(Observer(temp,media_root.with_name('Internal'),internal=True))
+            self.power = temp/'power.cycle'
             self.keys = temp / 'input'
             self.ack = temp / 'studio.ack'
             self.consumed = self.submitted = 0
@@ -76,6 +89,8 @@ def run_worker(profile=None, media_root=None):
             print(json.dumps(str(temp)), file=pipe, flush=True)
 
         def save(self):
+            for observer in self.observers:
+                observer.poll()
             self.exchange.sync()
             if self.settings:
                 self.settings.sync()
@@ -119,7 +134,9 @@ def run_worker(profile=None, media_root=None):
                 self.exposure_until=max(self.exposure_until,(self.since or 0)+55)
             idle = ((self.off and now >= self.settle_until) or
                     (self.since is not None and now - self.since > 12 and now >= self.exposure_until))
-            idle = idle and not self.exchange.pending
+            # A firmware transfer runs without keys for far longer than the
+            # normal 12-second studio idle interval. Do not suspend either CPU.
+            idle = idle and not self.exchange.pending and not os.getenv('FP2_SYSTEM_DISK')
             if idle == self.paused:
                 return
             for proc in ((arm,rx) if idle else (rx,arm)):
@@ -129,6 +146,18 @@ def run_worker(profile=None, media_root=None):
             self.paused = idle
 
         def poll(self):
+            nonlocal cycle
+            if update_board and self.power.is_file():
+                # Only the RX board publishes this edge, after executing SWRR
+                # and the guest's subsequent reset-cause acknowledgement.
+                data=self.power.read_bytes()
+                if data not in (b'\x01',b'\x02'):
+                    raise RuntimeError("Invalid RX power-cycle event")
+                self.save()
+                for observer in self.observers:observer.poll(force=True)
+                self.exchange.close()
+                cycle=data[0]
+                return 0
             # Block on the actual input pipe. New input immediately wakes
             # both guest clocks, even while the VM is in standby.
             if select.select([0], [], [], .25 if self.paused else .012)[0]:
@@ -141,6 +170,7 @@ def run_worker(profile=None, media_root=None):
                         time.sleep(.012)
                         self.save()
                     self.save()
+                    for observer in self.observers:observer.poll(force=True)
                     self.exchange.close()
                     return 0
                 for c in data:
@@ -153,14 +183,32 @@ def run_worker(profile=None, media_root=None):
 
     with redirect_stdout(sys.stderr):
         from diagnose import check
-        result = check('1002', 'app', 'menu', live=Viewer)
+        lock = nullcontext()
+        if os.getenv('FP2_SYSTEM_DISK'):
+            from system_disk import locked
+            lock = locked(os.environ['FP2_SYSTEM_DISK'])
+        with lock:
+            while True:
+                cycle=0
+                result = check('1002', 'app', 'menu', live=Viewer)
+                if not cycle or result['stop']!='timed sample':
+                    break
+                # Both QEMUs have exited. Keep the eMMC and RX flash, and
+                # dispatch the next boot through the same cold-loader path.
+                print('null',file=pipe,flush=True)
+                print(f'FP2 RX requested power cycle {cycle}',file=sys.stderr,flush=True)
     if result['stop'] != 'timed sample':
         raise SystemExit(f"Guest stopped: {result['stop']} at {result.get('pc')}")
 
 
 class Session:
     """One pair of guest CPUs per window, with a private settings store."""
-    def __init__(self, profile=None, *, chart=False):
+    def __init__(self, profile=None, *, chart=False, update_bin=None, system_disk=None, native_sd=False):
+        # Lab inputs are supplied only by the local harness, never via HTTP.
+        self.native_sd = native_sd
+        self.camera_disk = self.camera_card = self.camera_lock = None
+        self.update_bin = Path(update_bin).resolve() if update_bin else None
+        self.system_disk = Path(system_disk).resolve() if system_disk else None
         self.profile = None
         self.profile_lock = None
         self.warning = None
@@ -190,9 +238,14 @@ class Session:
         except OSError:
             self.warning='存储目录暂不可用，本次拍摄仅临时保留。'
             self.card=VirtualCard(None)
+        # Only serialize operations replacing or finalizing the active
+        # recorder. Scanout, input and touch stay live during encoding.
+        self.capture_lock = threading.Lock()
         self.lock = threading.RLock()
         self.base_warning = self.warning
+        from firmware_bin import BASE
         self.firmware = 'builtin'
+        self.firmware_version = BASE.version
         self.sd_exchange = True
         self.store = self.profile/'Firmware' if self.profile else None
         self.boot_deadline = None
@@ -204,6 +257,7 @@ class Session:
         self.mode = 0
         self.live = False
         self.photo_step = 0
+        self.reel = 'A001'
         self.reset_photo = self.reset_movie = False
         self.render = ThreadPoolExecutor(max_workers=1)
         self.pending = None
@@ -218,14 +272,22 @@ class Session:
         self.error = None
 
     def firmware_list(self):
-        from firmware_store import versions
+        from firmware_store import versions, builtin_entry, supported_versions
         with self.lock:
             if self.firmware is None:
-                return dict(active=None, items=[], writable=False)
-            items = [dict(id='builtin', name='FP2 1.01', custom=False, changed=[])]
+                return dict(active=None, items=[], writable=False, supported=supported_versions())
+            items = [builtin_entry()]
+            if self.camera_disk:
+                from update_media import installed_build
+                try:
+                    version=installed_build(self.camera_disk)
+                except (OSError,ValueError):
+                    version=self.firmware_version if self.firmware=='builtin' else '1.01'
+                items[0]=dict(items[0],name='FP2 '+version,version=version,installed=True)
             if self.store and self.store.exists():
                 items.extend(versions(self.store))
-            return dict(active=self.firmware, items=items, writable=self.store is not None)
+            return dict(active=self.firmware, items=items, writable=self.store is not None,
+                        supported=supported_versions())
 
     def setup_firmware(self, path):
         # Only the native picker can supply a path. Keep the viewer alive
@@ -250,22 +312,32 @@ class Session:
         return install(self.store, path)
 
     def switch_firmware(self, selected):
-        from firmware_store import verify
+        from firmware_store import verify, builtin_entry
+        # Leave the current display and inputs available during hashing.
         with self.lock:
             if self.firmware is None:
                 raise ValueError('请先选择原厂完整固件。')
             if self.closed or self.card.proc is not None:
                 raise ValueError('请先结束录像再切换固件。')
-            sd_exchange = True
+            if self.camera_disk and self.native_sd and self.worker and (not self.live or self.off):
+                raise ValueError('请等待升级完成，并回到取景画面。')
+            previous = self.worker
             if selected != 'builtin':
                 if not self.store or not re.fullmatch('[a-f0-9]{64}',selected):
                     raise ValueError('固件编号无效。')
-                # Validate before disturbing the current session. The worker
-                # independently checks the actual bytes it consumes.
-                sd_exchange = verify(self.store, selected, check_sd=True)['sd_exchange']
+        entry = (builtin_entry() if selected=='builtin' else
+                 verify(self.store, selected, check_sd=True))
+        with self.capture_lock, self.lock:
+            if self.camera_disk and self.native_sd:
+                self._refresh()
+                if self.worker and (not self.live or self.off):
+                    raise ValueError('请回到取景画面再加载固件副本。')
+            if self.closed or self.worker is not previous or self.card.proc is not None:
+                raise ValueError('相机状态已改变，请重新选择固件。')
             self._stop()
             self.firmware = selected
-            self.sd_exchange = sd_exchange
+            self.firmware_version = entry['version']
+            self.sd_exchange = entry.get('sd_exchange',True)
             self.warning = self.base_warning
             self.start()
             return self.state()
@@ -282,8 +354,74 @@ class Session:
                    if not k.startswith(('FP2_', 'RX_', 'QEMU_', 'DYLD_', 'PYTHON'))}
             if os.environ.get('FP2_STUDIO_BIN'):
                 env['FP2_STUDIO_BIN'] = '1'
+            if self.camera_disk:
+                # The built-in entry always refers to the camera's installed
+                # system. Explicit imports run off-disk and cannot overwrite it.
+                if not self.profile:
+                    self.error='相机存储不可用，请先退出旧版 FP2 Studio。'
+                    return
+                if not self.camera_lock:
+                    try:
+                        self.camera_disk.parent.mkdir(mode=0o700,exist_ok=True)
+                        lock=(self.camera_disk.parent/'session.lock').open('ab')
+                        try:
+                            fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        except OSError:
+                            lock.close()
+                            raise
+                        self.camera_lock=lock
+                    except OSError:
+                        self.error='无法独占相机存储，请退出旧版 FP2 9x8 后点重新启动。'
+                        return
+                self.native_sd=self.firmware=='builtin'
+                self.system_disk=self.camera_disk if self.native_sd else None
+                self.update_bin=self.camera_card if self.native_sd else None
+                if self.native_sd:
+                    env['FP2_STUDIO_CAMERA']='1'
+            if self.native_sd:
+                if not self.profile or not self.system_disk:
+                    self.error='请关闭正在使用合并版虚拟卡的另一个窗口。'
+                    return
+                if not (self.system_disk.parent/'NativeSD.img').exists() and self.update_bin and not self.update_bin.is_file():
+                    self.error='未找到虚拟 SD 卡的初始镜像，请检查应用是否完整。'
+                    return
+                env['FP2_NATIVE_SD']='1'
+            if self.update_bin:
+                env['FP2_SD_UPDATE'] = str(self.update_bin)
+            if self.system_disk:
+                if self.profile is None:
+                    self.error = '升级实验室已被占用或无法锁定。'
+                    return
+                if not self.system_disk.exists() and self.update_bin:
+                    from system_disk import initialize
+                    try:
+                        if self.camera_disk or self.update_bin.suffix=='.fp2sim':
+                            from firmware_bin import ORIGINAL, NAME
+                            initialize(self.system_disk,ORIGINAL/NAME,combined=True,
+                                       internal_root=self.card.internal_root if self.camera_disk else None)
+                        else:
+                            initialize(self.system_disk,self.update_bin)
+                    except (ValueError,OSError,RuntimeError):
+                        self.error = '无法创建虚拟系统盘，请检查 1.01 完整固件和本机存储。'
+                        return
+                if self.camera_disk or (self.update_bin and self.update_bin.suffix=='.fp2sim'):
+                    from update_media import installed_build
+                    try:
+                        installed = installed_build(self.system_disk)
+                        self.firmware_version = installed if self.camera_disk else installed+' · SD 升级实验'
+                        if installed=='1.01.3288':
+                            from system_disk import snapshot
+                            checkpoint=self.system_disk.with_name('Before3290')
+                            if not checkpoint.exists():
+                                snapshot(self.system_disk,checkpoint)
+                    except (OSError,ValueError):
+                        self.error = '系统盘不完整，请从离线快照恢复。'
+                        return
+                env['FP2_SYSTEM_DISK'] = str(self.system_disk)
             profile = self.profile
             self.boot_deadline = None
+            if self.camera_disk and self.native_sd and (self.camera_disk.parent/'fp2-1002.settings').is_file():
+                profile=self.camera_disk.parent
             if self.firmware != 'builtin':
                 env['FP2_STUDIO_PACKAGE'] = str(self.store/self.firmware)
                 profile = self.profile/'Profiles'/self.firmware
@@ -302,6 +440,7 @@ class Session:
         self.rendered = self.pending = None
         self.usb = self.playing = self.live = False
         self.photo_step = 0
+        self.reel = 'A001'
         self.reset_photo = self.reset_movie = False
         self.scene_warning = None
         self.audio_test = False
@@ -323,7 +462,7 @@ class Session:
             p.stdout.close()
 
     def control(self, action):
-        with self.lock:
+        with self.capture_lock, self.lock:
             if action in ('restart','stop'):
                 try:
                     self._finish_recording()
@@ -345,7 +484,7 @@ class Session:
             return self.state()
 
     def close(self):
-        with self.lock:
+        with self.capture_lock, self.lock:
             self.closed = True
             self.render.shutdown(wait=False, cancel_futures=True)
             self.original = None
@@ -354,6 +493,9 @@ class Session:
             except (OSError,CardError):
                 self.warning='录像保存失败'
             self._stop()
+            if self.camera_lock:
+                self.camera_lock.close()
+                self.camera_lock=None
             if self.profile_lock:
                 self.profile_lock.close()
                 self.profile_lock = None
@@ -361,7 +503,8 @@ class Session:
     def scene_info(self):
         return dict(source=self.source, mode=self.mode, look=studio_image.MODES[self.mode],
                     live=self.live, audioTest=self.audio_test, storage='usb' if self.usb else self.card.storage,
-                    playback=self.playing, newPhotos=self.new_photos, sdExchange=self.sd_exchange)
+                    playback=self.playing, newPhotos=self.new_photos, sdExchange=self.sd_exchange,
+                    nativeStill=self.native_sd)
 
     def set_audio_test(self, enabled):
         with self.lock:
@@ -412,13 +555,17 @@ class Session:
             state=self.screen.with_name('scene.state').read_bytes()
         except FileNotFoundError:
             return
-        if len(state) not in (6,8) or state[0] not in studio_image.MODES:
+        if len(state) not in (6,8,11) or state[0] not in studio_image.MODES:
             return
         self.mode,self.live=state[0],bool(state[1])
         self.playing=bool(state[3])
         self.photo_step=int.from_bytes(state[4:6],"little")
-        if len(state)==8:
-            self.reset_photo,self.reset_movie=state[6:]
+        if len(state)>=8:
+            self.reset_photo,self.reset_movie=state[6:8]
+        if len(state)==11:
+            number=int.from_bytes(state[9:11],'little')
+            if 65<=state[8]<=90 and 1<=number<=999:
+                self.reel=f'{chr(state[8])}{number:03d}'
         self.usb=state[2]==1
         storage='internal' if state[2]==2 else 'sd'
         if not self.usb and storage!=self.card.storage and not self.card.proc:
@@ -453,10 +600,19 @@ class Session:
             self.error = ('导入的固件已退出，可切回原厂 1.01。' if self.firmware!='builtin'
                           else '虚拟机已意外退出，请检查运行环境并重新启动。')
             return
-        if self.screen is None and select.select([p.stdout], [], [], 0)[0]:
+        if (self.screen is None or self.system_disk) and select.select([p.stdout], [], [], 0)[0]:
             line = p.stdout.readline()
             if line:
-                self.screen = Path(json.loads(line)) / 'panel.bgra'
+                folder=json.loads(line)
+                if folder is None:
+                    self.screen=self.pixels=self.stamp=self.pending=self.rendered=None
+                    self.playing=self.live=self.usb=False
+                    self.submitted=self.photo_step=0
+                    return
+                self.screen = Path(folder) / 'panel.bgra'
+                if self.system_disk and (self.system_disk/'emmc.img').exists():
+                    from update_media import installed_build
+                    self.firmware_version=installed_build(self.system_disk)+('' if self.camera_disk else ' · SD 升级实验')
         if (self.boot_deadline and not self.off and time.monotonic()>self.boot_deadline
                 and (self.screen is None or not self.screen.is_file())):
             self._stop()
@@ -496,13 +652,15 @@ class Session:
                     return dict(state='setup', frame=0, firmware=None, warning=self.warning), None
                 self._refresh()
                 if self.error:
-                    return dict(state='error',frame=0,error=self.error,firmware=self.firmware), None
+                    return dict(state='error',frame=0,error=self.error,firmware=self.firmware,
+                                firmwareVersion=self.firmware_version), None
                 if self.worker is None or self.off:
-                    return dict(state='stopped',frame=0,firmware=self.firmware), None
+                    return dict(state='stopped',frame=0,firmware=self.firmware,firmwareVersion=self.firmware_version), None
                 info = {'state':'starting','frame':0} if self.pixels is None else {
                     'state':'running','frame':self.serial}
                 info['scanner']=bool(self.screen and self.screen.with_name('qr.active').is_file())
                 info['firmware']=self.firmware
+                info['firmwareVersion']=self.firmware_version
                 info.update(self.scene_info())
                 if after != info['frame'] or time.monotonic() >= deadline:
                     if self.screen and not self.warning:
@@ -523,9 +681,11 @@ class Session:
             return self.serial, None if self.off else self.pixels
 
     def _media_changed(self):
+        if self.native_sd:
+            return  # Host video exports do not replace the guest-owned card.
         # Only a removable card has a verified change notification. A
         # closed pipe must not turn a durable capture into a failed save.
-        if self.worker and self.card.storage=='sd' and self.sd_exchange:
+        if self.worker and self.card.storage=='sd' and self.sd_exchange and not self.native_sd:
             try:
                 if self.worker.stdin.write(b'@')==1:
                     return
@@ -541,30 +701,41 @@ class Session:
         return result
 
     def capture(self, action):
-        with self.lock:
-            self._refresh()
-            if self.off or self.pixels is None or not self.worker:
-                raise CardError('请先打开相机。')
-            if action=='finish':
-                return self._finish_recording()
-            if not self.live:
-                raise CardError('请先返回取景画面。')
-            if self.usb:
-                raise CardError('未模拟 USB 存储，请在 SYSTEM → 记录存储中选择 SD 卡或内部存储。')
+        # A native still completes asynchronously in the guest. The media
+        # observer only exports a copy once the camera closes its MPF file.
+        if self.native_sd and action=='photo':
+            if self.key(b's')!=204:
+                raise CardError('全按快门未送达。')
+            return dict(recording=False)
+        with self.capture_lock:
+            with self.lock:
+                self._refresh()
+                if self.off or self.pixels is None or not self.worker:
+                    raise CardError('请先打开相机。')
+                if action=='finish':
+                    return self._finish_recording()
+                if not self.live:
+                    raise CardError('请先返回取景画面。')
+                if self.usb:
+                    raise CardError('未模拟 USB 存储，请在 SYSTEM → 记录存储中选择 SD 卡或内部存储。')
+                screen,storage=self.screen,self.card.storage
+                source,original=self.source,self.original
+                profile=studio_image.profile(screen)
+                step,reel=self.photo_step,self.reel
+                reset=self.reset_photo if action=='photo' else self.reset_movie
             try:
-                png=(studio_image.black() if self.source=='black' else
-                     studio_image.prepare(self.original,studio_image.profile(self.screen)))
+                output=studio_image.capture(source,original,profile,step,movie=action=='record')
             except ValueError as e:
                 raise CardError(str(e)) from e
-            with tempfile.NamedTemporaryFile(suffix='.png') as tmp:
-                tmp.write(png)
-                tmp.flush()
-                path=Path(tmp.name)
+            with self.lock:
+                self._refresh()
+                if not self.worker or self.screen!=screen or self.usb or self.card.storage!=storage:
+                    raise CardError('相机或记录存储已改变，请重试。')
                 if action=='photo':
-                    item=self.card.photo(path,self.photo_step,reset=self.reset_photo)
+                    item=self.card.photo(encoded=output,reset=reset)
                     self._media_changed()
                     return dict(item=item)
-                return self.card.begin(path,reset=self.reset_movie)
+                return self.card.begin(prepared=output,reset=reset,reel=reel)
 
     def scan(self, data):
         with self.lock:
@@ -608,7 +779,8 @@ class Session:
     def key(self, data):
         if not 1<=len(data)<=24 or not KEYS.issuperset(data):
             return 400
-        with self.lock:
+        # A PLAY sent during a photo must see the new card generation.
+        with (self.capture_lock if b'p' in data else nullcontext()), self.lock:
             if self.off or not self.worker or self.worker.poll() is not None:
                 return 409
             self._refresh()

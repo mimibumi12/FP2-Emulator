@@ -84,15 +84,78 @@ def make_image(directory,program=None,*,filename="internal.img",end=END):
     return target
 
 
-def make_card(directory, card_root, *, internal_root=None):
+def make_card(directory, card_root, *, internal_root=None, update_bin=None):
     """Seed the two disposable guest volumes before QEMU opens either one.
     Only the exFAT partition is writable here, leaving private eMMC data intact.
     """
     target=make_image(directory,filename='sd.img',end=0x8000000)
     if card_root:
         _populate(target,card_root)
+    if update_bin is not None:
+        seed_update(target,update_bin)
     if internal_root:
         _populate(Path(directory)/'internal.img',internal_root)
+
+
+# The standalone simulator fixture is only an input to the isolated SD
+# peripheral. Keep it separate from the catalogue of official packages.
+LAB_3290_SHA = 'd60e094ccc3d2852d8a69fa73f52e02b723396f93370393ebcf5d13b567800ec'
+
+
+NATIVE_3290_SHA = '9f2010feadfed8c341b0202a6211d3c767423389c3b30ea9cc84463ce3a464fc'
+
+
+def _stage_lab_3290(source,handle,expected_size):
+    expected=NATIVE_3290_SHA if os.getenv('FP2_NATIVE_SD')=='1' else LAB_3290_SHA
+    if not os.getenv('FP2_SYSTEM_DISK') or source.is_symlink() or not source.is_file():
+        raise ValueError('实验镜像仅用于独立虚拟系统盘。')
+    digest=hashlib.sha256()
+    with source.open('rb') as stream:
+        if os.fstat(stream.fileno()).st_size!=expected_size:
+            raise ValueError('实验镜像大小不符。')
+        for pos in range(0,expected_size,1<<20):
+            data=stream.read(min(1<<20,expected_size-pos))
+            digest.update(data)
+            handle.write(data)
+        if stream.read(1) or digest.hexdigest()!=expected:
+            raise ValueError('实验镜像内容不符。')
+    return expected
+
+
+def seed_update(target,source):
+    """Stage an exact, hash-pinned update in the private virtual SD."""
+    from FATtools import Volume,disk
+    from unittest.mock import patch
+    from firmware_bin import BASE,verify_bin
+    with patch.object(disk,'get_size',lambda path:Path(path).stat().st_size):
+        root=Volume.vopen(str(target),'r+b')
+    try:
+        if root.find(BASE.filename):
+            raise FileExistsError(BASE.filename)
+        handle=root.create(BASE.filename)
+        try:
+            source=Path(source)
+            if source.suffix=='.fp2sim':
+                expected=_stage_lab_3290(source,handle,BASE.size)
+            else:
+                expected=verify_bin(source,output=handle).digest
+            handle.seek(0)
+            start=START*SECTOR+handle.File.realtell()
+        finally:
+            handle.close()
+    finally:
+        root.close()
+        root.boot.stream.disk.close()
+    # A new card has a single contiguous run. Verify actual bytes in the
+    # backing file before allowing the VM to use it or logging a sector span.
+    digest=hashlib.sha256()
+    with target.open('rb') as f:
+        f.seek(start)
+        for offset in range(0,BASE.size,1<<20):
+            digest.update(f.read(min(1<<20,BASE.size-offset)))
+    if digest.hexdigest()!=expected:
+        raise ValueError('虚拟 SD 卡中的完整固件与原始文件不一致。')
+    return start//SECTOR
 
 
 @cache
@@ -107,7 +170,7 @@ def _jpeg_template():
 
 
 def _guest_header(src):
-    """Adapt just Studio's 3840-wide ImageIO JPEGs in the disposable image.
+    """Adapt just Studio's known ImageIO JPEG sizes in the disposable image.
     Reuse the actual thumbnail and leave the compressed image body unchanged.
     Other JPEGs (including older black frames) pass through untouched.
     """
@@ -120,7 +183,7 @@ def _guest_header(src):
     if len(raw)<body+10 or raw[body:body+5]!=b'\xff\xc0\x00\x11\x08':
         return
     height,width,channels=struct.unpack_from('>HHB',raw,body+5)
-    if width!=3840 or height not in (2560,1620) or channels!=3:
+    if (width,height) not in ((3840,2560),(3840,1620),(2880,2560)) or channels!=3:
         return
     # The only strings preceding the thumbnail in our ImageIO output are
     # the software and capture dates. Do not copy other user metadata.

@@ -9,18 +9,26 @@ import struct
 import tempfile
 
 from firmware import ROOT as DEFAULT, STOCK, original_segment
-from firmware_bin import BIN_SIZE, NAME, import_bin, read_region, verify_bin
+from firmware_bin import BASE, RELEASES, import_bin, read_region, verify_bin
 from media import decode_icons, icon_table
 
 # App is the second MILBEAUT block. Preserve all headers, the boot stage,
 # the first 64 KiB of the app, and every byte after the app (including
 # kernel, initramfs, device tree and the final data block).
-APP_START, APP_END = 90144, 17532048
-PREFIX_SHA = '6a7d1f69b0870e9b57ae916ffcaec0f0bc8278d87baf89395dd3636e027547f4'
-SUFFIX_SHA = 'b58f8267b3b2cf46dc2595588acedff2c9280f80e0a8768c8dc1b2c1faa9e1fb'
-SIZES = {'1002': 59022448, '2000': 131072, '3004': 512 + 0x2880000}
+APP_START, APP_END = BASE.app_start, BASE.app_end
+SIZES = {key: size for key, _, size, _ in BASE.regions}
+SIZES['3004'] = 512 + 0x2880000
 ICON_FILES = ('header.bin', 'part_1.bin', 'part_2.bin', 'part_3.bin')
 ID = re.compile('[0-9a-f]{64}')
+
+
+def builtin_entry():
+    return dict(id='builtin', name='FP2 '+BASE.version, custom=False, changed=[],
+                version=BASE.version, image=BASE.image)
+
+
+def supported_versions():
+    return [dict(version=r.version, image=r.image, filename=r.filename) for r in RELEASES]
 
 
 def _sha(data):
@@ -73,8 +81,8 @@ def _validate(raw, key, expected=None, *, decode=False):
             raise ValueError('仅支持 FP2 1.01 原版 2000 副控。')
         if key == '1002':
             view = memoryview(raw)
-            if (_sha(view[:APP_START+65536]) != PREFIX_SHA
-                    or _sha(view[APP_END:]) != SUFFIX_SHA):
+            if (_sha(view[:APP_START+65536]) != BASE.prefix_sha
+                    or _sha(view[APP_END:]) != BASE.suffix_sha):
                 raise ValueError('1002 启动区或系统分段与 FP2 1.01 不兼容。')
             icon_table(raw[APP_START:APP_END])
         if key == '3004' and decode:
@@ -82,8 +90,12 @@ def _validate(raw, key, expected=None, *, decode=False):
     return digest
 
 
-def _id(hashes):
-    return _sha(''.join(hashes[key] for key in STOCK).encode('ascii'))
+def _id(hashes, release=BASE):
+    # Keep 1.01's installed IDs and setting directories byte-for-byte.
+    # Future releases must remain distinct even if runnable parts coincide.
+    prefix = '' if release == BASE else f'{release.format}/{release.image}/'
+    data = prefix + ''.join(hashes[key] for key in release.stock)
+    return _sha(data.encode('ascii'))
 
 
 def _manifest(root):
@@ -93,16 +105,20 @@ def _manifest(root):
         record = json.loads(_read(root/'manifest.json', 4096).decode('utf8'))
         hashes = record['sha256']
         name = record['name']
-        if (record['format'] != 'FP2-1.01' or not isinstance(name, str)
+        release = next((r for r in RELEASES if r.format == record['format']), None)
+        if (release is None or record.get('image', BASE.image) != release.image
+                or not isinstance(name, str)
                 or not name.isprintable() or not 1 <= len(name) <= 80
-                or not isinstance(hashes, dict) or hashes.keys() != STOCK.keys()
+                or not isinstance(hashes, dict) or hashes.keys() != release.stock.keys()
                 or not all(ID.fullmatch(v) for v in hashes.values())
-                or hashes['2000'] != STOCK['2000'] or _id(hashes) != root.name):
+                or hashes['2000'] != release.stock['2000'] or _id(hashes, release) != root.name):
             raise ValueError()
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
         raise ValueError('固件清单无效或已被改动。') from exc
-    changed = [key for key in STOCK if hashes[key] != STOCK[key]]
-    return dict(id=root.name, name=name, custom=bool(changed), changed=changed), hashes
+    changed = [key for key, digest in release.stock.items() if hashes[key] != digest]
+    entry = dict(id=root.name, name=name, custom=bool(changed), changed=changed,
+                 version=release.version, image=release.image)
+    return entry, hashes, release
 
 
 def versions(store):
@@ -124,14 +140,16 @@ def verify(store, id, *, check_sd=False):
     if not isinstance(id, str) or not ID.fullmatch(id):
         raise ValueError('无效的固件标识。')
     root = Path(store)/id
-    entry, hashes = _manifest(root)
-    if (root/NAME).exists():
-        if hashes != STOCK:
+    entry, hashes, release = _manifest(root)
+    if (root/release.filename).exists():
+        if hashes != release.stock:
             raise ValueError('完整固件与副本清单不符。')
-        verify_bin(root/NAME)
+        verify_bin(root/release.filename, release=release)
         if check_sd:
-            entry['sd_exchange'] = True
+            entry['sd_exchange'] = release == BASE
         return entry
+    if release != BASE:
+        raise ValueError('此版本尚未支持分段导入。')
     for key in STOCK:
         raw, digest = _segment(root/'segments', key, hashes[key], decode=True)
         if check_sd and key == '1002':
@@ -146,11 +164,13 @@ def verify(store, id, *, check_sd=False):
 def read_segment(root, key):
     # Recheck the exact bytes going into the guest, independently of the UI.
     # media.icon_pixels calls decode_icons on the actual 3004 bytes next.
-    _, hashes = _manifest(root)
-    if (root/NAME).exists():
-        if hashes != STOCK:
+    _, hashes, release = _manifest(root)
+    if (root/release.filename).exists():
+        if hashes != release.stock:
             raise ValueError('完整固件与副本清单不符。')
-        return read_region(root/NAME, key, STOCK[key])
+        return read_region(root/release.filename, key, release=release)
+    if release != BASE:
+        raise ValueError('此版本尚未支持分段导入。')
     return _segment(root/'segments', key, hashes[key])[0]
 
 
@@ -161,6 +181,7 @@ def install(store, source):
         raise ValueError('请选择实际文件或目录。')
     main = None
     complete = False
+    release = BASE
     split_icons = source.is_dir() and any(os.path.lexists(source/name) for name in ICON_FILES)
     if split_icons:
         # Never silently use stock code for a partial or mixed segment set.
@@ -175,12 +196,17 @@ def install(store, source):
         label = folder.parent.name if folder.name == 'segments' else folder.name
         stock_only = False
     else:
+        if source.suffix.lower() == '.zip':
+            raise ValueError('请选择 FP2 原厂完整固件 BIN，开源代码 ZIP 无法启动相机。')
         if source.suffix.lower() != '.bin' or not source.is_file():
             raise ValueError('请选择 FP2 1.01 升级包、1002 主程序、3004 图标分片目录或完整分段目录。')
         size = source.stat().st_size
         if size == APP_END - APP_START:
             main = _read(source, APP_END - APP_START, exact=True)
-        elif size != BIN_SIZE:
+        elif size == 17400448 and _sha(_read(source, size, exact=True)) == (
+                '08e524899c95c53b9241b448732f8f597ec36306d9c66a146a8f266de8a5637e'):
+            raise ValueError('这是 FP2 1.01 的 0002 主程序。当前硬件配置需要 images/1002/01_main.bin。')
+        elif not any(r.size == size for r in RELEASES):
             raise ValueError('文件大小不匹配。请选择 FP2 1.01 升级包、images/1002/01_main.bin、resources/3004 或完整分段目录。')
         else:
             complete = True
@@ -191,8 +217,8 @@ def install(store, source):
     with tempfile.TemporaryDirectory(dir=store, prefix='.import-') as tmp:
         package = Path(tmp)/'package'
         if complete:
-            import_bin(source, package)
-            hashes = STOCK
+            release = import_bin(source, package, release=None)
+            hashes = release.stock
         else:
             output = package/'segments'
             output.mkdir(parents=True)
@@ -219,10 +245,10 @@ def install(store, source):
                 file.chmod(0o400)
                 del raw
         manifest = package/'manifest.json'
-        manifest.write_text(json.dumps(dict(format='FP2-1.01', name=name, sha256=hashes),
+        manifest.write_text(json.dumps(dict(format=release.format, image=release.image, name=name, sha256=hashes),
                                        ensure_ascii=False), encoding='utf8')
         manifest.chmod(0o400)
-        target = store/_id(hashes)
+        target = store/_id(hashes, release)
         if not target.exists():
             try:
                 package.rename(target)

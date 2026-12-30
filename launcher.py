@@ -7,11 +7,33 @@ import json
 from pathlib import Path
 from bridge import build_server
 
+# Both branches use the same firmware-driven controls. Only a dedicated
+# local build carries a ready-to-mount SD image.
+NATIVE_EDITION = False
+STUDIO_140 = False
+
 def main():
     profile = Path.home()/'Library'/'Application Support'/'FP2 Studio'/'1002'
     from firmware_bin import ORIGINAL, NAME, verify_bin
     os.environ['FP2_STUDIO_BIN'] = '1'
+    lab = NATIVE_EDITION or (not STUDIO_140 and os.environ.get('FP2_UPDATE_LAB')=='1')
+    fixture = os.getenv('FP2_STUDIO_SD_FIXTURE') if lab else None
+    if NATIVE_EDITION:
+        profile = profile/'Native3290'
+        fixture = Path(__file__).resolve().parents[4]/'FP2-3290-Native.fp2sim'
+    elif lab:
+        profile = profile/('UpdateLab3290' if fixture else 'UpdateLab')
     server = build_server(profile,chart=True)
+    if STUDIO_140:
+        session=server.session
+        session.camera_disk=profile/'Native3290'/'System'
+        session.camera_card=Path(__file__).resolve().parents[1]/'FP2-3290-Native.fp2sim'
+    elif lab:
+        server.session.native_sd = NATIVE_EDITION
+        server.session.store = None
+        server.session.system_disk = profile/'System'
+        server.session.update_bin = Path(fixture) if fixture else ORIGINAL/NAME
+        server.session.firmware_version += ' · SD 升级实验'
     try:
         verify_bin(ORIGINAL/NAME)
     except (OSError, ValueError):
@@ -44,12 +66,11 @@ def main():
                 print('FP2_IMPORT='+json.dumps(result), flush=True)
         finally:
             shutdown.set()
-    worker = threading.Thread(target=server.serve_forever, args=(.05,), daemon=True)
-    worker.start()
-    threading.Thread(target=watch_parent, daemon=True).start()
+    threading.Thread(target=server.serve_forever,args=(.05,),daemon=True).start()
     try:
         print('FP2_PORT=' + str(server.server_address[1]), flush=True)
         server.session.start()
+        threading.Thread(target=watch_parent, daemon=True).start()
         shutdown.wait()
     finally:
         server.shutdown()

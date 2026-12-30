@@ -7,8 +7,17 @@
 static QEMUTimer *arm_poll;
 static qemu_irq transfer_irq, ready_irq;
 static uint32_t previous_ready, previous_transfer;
-static bool data_full;
-static uint8_t incoming, link_control;
+// USIO7: 1.01 uses one-byte exchanges in normal mode. The update
+// driver (+25a590/+25a300) clocks four bytes at a time via the same
+// data register. Keep the wire byte-serial: a queued word is not a
+// completed transfer until RX has actually shifted each byte.
+static struct {
+    uint8_t tx[4], rx[4], count, sent, received, read;
+    uint8_t pending;
+} csio7;
+static uint8_t link_control;
+static uint32_t csio7_ready_at_clock;
+static bool csio7_sample_due;
 static uint32_t exiu_pending;
 // Passive configuration registers. No bus transaction is sent to the host.
 typedef struct {
@@ -24,6 +33,60 @@ typedef struct {
     bool uart_busy;
     MemoryRegion region;
 } FP2Bank;
+static FP2Bank *usio7;
+static void tx_update(FP2Bank *bank);
+
+static void csio7_pump(void)
+{
+    if (!wire || !usio7) return;
+    uint32_t reply=wire_read(duplex);
+    if (reply!=previous_transfer) {
+        previous_transfer=reply;
+        if (csio7.pending && (link_control&2) &&
+            csio7.received+csio7.pending<=sizeof(csio7.rx)) {
+            uint32_t bytes=csio7.pending==4 ? wire_read(sub_word) : wire_read(sub_byte);
+            for (unsigned i=0;i<csio7.pending;i++,bytes>>=8)
+                csio7.rx[csio7.received++]=bytes&255;
+            qemu_set_irq(transfer_irq,(link_control&16)!=0);
+        }
+        csio7.pending=0;
+    }
+    // The driver enqueues all TDR bytes before setting SCR.TBIE. Publish
+    // those clocks together, so one word does not cost four host quanta.
+    if ((link_control&5)==5 && csio7.sent<csio7.count &&
+        !csio7.pending && wire_read(armed) && wire_read(spi_enabled) &&
+        wire_read(transactions)==reply) {
+        unsigned n=csio7.count-csio7.sent==4 ? 4 : 1;
+        uint32_t bytes=csio7.tx[csio7.sent];
+        if (n==4) {
+            // A peer preloading its FIFO for the old frame can still have
+            // PE2 asserted. Do not clock the next frame until the RX CPU
+            // has actually sampled its PA4 assertion and raised PE2.
+            uint32_t epoch=wire_read(requests);
+            if ((epoch&1) || wire_read(rx_request_sampled)!=epoch) return;
+            uint32_t ready=wire_read(ready_edges);
+            if (!(ready&1) || !wire_read(armed)) return;
+            bytes=ldl_le_p(csio7.tx);
+            csio7_ready_at_clock=ready;
+            csio7_sample_due=true;
+        }
+        wire_set(arm_word,bytes);
+        wire_set(arm_byte,bytes>>(8*(n-1)));
+        wire_set(clocks,n);
+        csio7.sent+=n;
+        csio7.pending=n;
+        wire_set(transactions,reply+n);
+    }
+    // TX-end fires only after all clocks and the final RX byte. In
+    // burst mode the linked clocks, not the stand-alone UART sink,
+    // determine the end of the transfer.
+    if (csio7.count>1 && csio7.received==csio7.count && usio7->uart_busy) {
+        timer_del(usio7->uart_done);
+        usio7->uart_busy=false;
+    }
+    if (usio7->uart_done && csio7.count && !usio7->uart_busy)
+        tx_update(usio7);
+}
 #include "dce.inc"
 #include "b2r.inc"
 static struct {
@@ -363,26 +426,45 @@ static uint64_t fp_bank_read(void *opaque,hwaddr offset,unsigned size)
         return 0;
     if (wire && bank->base==0xdffb000 && offset==0xc) {
         uint32_t pins=ldl_le_p(bank->bytes+offset);
-        return (pins&~32u)|(wire_read(ready)<<5);
+        // Use one atomic observation for level and edge count. The
+        // initial line is low and RX increments once per transition.
+        uint32_t edges=wire_read(ready_edges);
+        uint32_t level=edges&1;
+        // RX +384 holds PE2 low for 240 guest loop iterations. The two
+        // independently scheduled CPUs can miss the pulse between samples.
+        // Preserve the first falling edge since the last burst; consume it
+        // once, then sample the live pin again. No edge, no transition.
+        if (csio7_sample_due && edges!=csio7_ready_at_clock) {
+            csio7_sample_due=false;
+            level=0;
+        }
+        return (pins&~32u)|(level<<5);
     }
-    if (wire && bank->base==0xe700070 && offset==15)
-        return data_full ? 1 : 0;
-    if (wire && bank->base==0xe700070 && offset==4 && data_full) {
-        wire_count(arm_received);
-        if (incoming==0xaa && wire_read(arm_byte)==0xaa) wire_count(paired_aa);
-        data_full=false;
-        qemu_irq_lower(transfer_irq);
-        return incoming;
+    if (wire && bank==usio7) {
+        unsigned available=csio7.received-csio7.read;
+        // FCR1.FDRQ (+d bit 2) is sampled by +d4d64 before enqueuing
+        // the next byte. The TX ISR drains FBYTE2 (+f) through RDR.
+        if (offset==13 && size==1)
+            return (bank->bytes[13]&~4u)|(csio7.count<sizeof(csio7.tx)?4u:0u);
+        if (offset==15) return available;
+        if (offset==4 && available) {
+            uint8_t value=csio7.rx[csio7.read];
+            if (value==0xaa && csio7.tx[csio7.read]==0xaa) wire_count(paired_aa);
+            csio7.read++;
+            wire_count(arm_received);
+            if (available==1) qemu_irq_lower(transfer_irq);
+            return value;
+        }
     }
     if (g_str_has_prefix(bank->label,"spi") && offset==0x14) {
         // Idle bus, TX consumed immediately, no incoming bytes.
         return (1u<<2)|(1u<<5);
     }
     if (g_str_has_prefix(bank->label,"usio")) {
-        // The linked USIO7 channel can hold one received byte.
+        // RDRF reflects the unread receive FIFO.
         switch (offset & 15) {
             case 3: return (bank->uart_busy ? 0 : 3) |
-                           ((data_full && bank->base==0xe700070)?4:0);
+                           ((bank==usio7 && csio7.received>csio7.read)?4:0);
             case 12: return (ldn_le_p(bank->bytes+offset,size)&~12u)|0x400;
             case 14: return 0;
         }
@@ -436,7 +518,9 @@ static void tx_update(FP2Bank *bank)
 {
     // SCR bits TXE, TBIE and TIE, the FIFO sink drains on a character boundary.
     uint8_t control=bank->bytes[1];
-    qemu_set_irq(bank->irq,!bank->uart_busy && (control&1) && (control&12));
+    bool shifting=wire && bank==usio7 &&
+        (csio7.pending || csio7.sent<csio7.count);
+    qemu_set_irq(bank->irq,!bank->uart_busy && !shifting && (control&1) && (control&12));
 }
 static void tx_done(void *opaque)
 {
@@ -649,17 +733,15 @@ static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned siz
             }
         }
     }
-    if (wire && bank->base==0xe700070 && offset==1) {
-        if (value&0x80) data_full=false;
-        value&=~0x80;
-        link_control=value;
-        qemu_set_irq(transfer_irq,data_full && (value&16));
-    }
-    if (wire && bank->base==0xe700070 && offset==4 && (bank->bytes[1]&1)
-        && wire_read(spi_enabled) && wire_read(armed)
-        && wire_read(transactions)==wire_read(duplex) && !data_full) {
-        wire_set(arm_byte,value&255);
-        wire_count(transactions);
+    if (wire && bank==usio7) {
+        if (offset==1) {
+            if ((value&0x80) || !(value&1)) memset(&csio7,0,sizeof(csio7));
+            value&=~0x80;
+            link_control=value;
+            qemu_set_irq(transfer_irq,csio7.received>csio7.read && (value&16));
+        } else if (offset==4 && (link_control&1) && csio7.count<sizeof(csio7.tx)) {
+            csio7.tx[csio7.count++]=value&255;
+        }
     }
     if (bank->transfer) {
         i2c_write(bank,offset,size,value);
@@ -704,6 +786,20 @@ static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned siz
             timer_mod(bank->uart_done,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+divisor*10000/48);
         }
         tx_update(bank);
+        if (bank==usio7 && offset==1 && wire) {
+            csio7_pump();
+            // RX executes its SRAM RSPI poll in another process. Let it
+            // clock a queued 4-byte burst inside this I/O slice. A tardy
+            // peer still takes the timer path, with IRQ and data pending.
+            if (csio7.pending==4) {
+                gint64 deadline=g_get_monotonic_time()+64;
+                while (wire_read(duplex)==previous_transfer &&
+                       g_get_monotonic_time()<deadline) {
+                    cpu_relax();
+                }
+                csio7_pump();
+            }
+        }
     }
     bank_event(bank,offset,size,true,value);
 }
@@ -735,13 +831,7 @@ static void arm_wire_poll(void *opaque)
             qemu_irq_raise(ready_irq);
         }
     }
-    uint32_t transfer=wire_read(duplex);
-    if (transfer!=previous_transfer) {
-        incoming=wire_read(sub_byte);
-        data_full=(link_control&2)!=0;
-        previous_transfer=transfer;
-        qemu_set_irq(transfer_irq,data_full && (link_control&16));
-    }
+    csio7_pump();
     timer_mod(arm_poll,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+50000);
 }
 static void connect_pins(DeviceState *ic)
@@ -768,7 +858,7 @@ static void fp_devices(DeviceState *ic)
         fp_bank("pmc-pin",0xdff3000,0x1000);
         fp_bank("updown",0xe004000,0xc0);
         fp_bank("usio",0xe700000,0x70);
-        FP2Bank *serial7=fp_bank("usio7",0xe700070,0x10);
+        FP2Bank *serial7=usio7=fp_bank("usio7",0xe700070,0x10);
         if (getenv("FP2_UART")) {
             serial7->irq=qdev_get_gpio_in(ic,353-32);
             serial7->uart_done=timer_new_ns(QEMU_CLOCK_VIRTUAL,tx_done,serial7);

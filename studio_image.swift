@@ -191,47 +191,55 @@ func encode(_ image: CGImage, jpeg: Bool) {
     stdout.write(encoded as Data)
 }
 
+// The preview and the local file encoder use the same raster. Do not
+// serialize a 3840x2560 PNG to disk and decode it again between stages.
+func emitCapture(_ image: CGImage, action: String, parameter: String) {
+    if action == "jpeg" {
+        if parameter.isEmpty { return encode(image, jpeg:true) }
+        guard let step = Int(parameter), (0x2000...0x8000).contains(step), step != 0x4000
+            else { fail("反挤压倍率无效。") }
+        // The experimental vertical mode retains every sensor row. Express
+        // 1/step vertical expansion as horizontal downsampling so it needs
+        // neither a centre crop nor interpolated extra rows. NV16 uses pairs.
+        let vertical = step < 0x4000
+        let columns = vertical ? 2*((width*step + 0x4000)/0x8000) : width
+        let canvas = vertical ? height : 1620  // stock 21:9, FP2 manual p.193
+        let rows = vertical ? CGFloat(height) : CGFloat(height*16384)/CGFloat(step)
+        let ctx = surface(columns,canvas)
+        ctx.draw(image,in:CGRect(x:0,y:(CGFloat(canvas)-rows)/2,width:CGFloat(columns),height:rows))
+        guard let still = ctx.makeImage() else { fail("无法生成反挤压照片。") }
+        return encode(still, jpeg:true)
+    }
+    let ctx = surface(1920,1080)
+    ctx.draw(image,in:CGRect(x:0,y:-100,width:1920,height:1280))
+    let p = ctx.data!.assumingMemoryBound(to:UInt8.self)
+    var rgb = Data(count:1920*1080*3)
+    rgb.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+        for i in 0..<1920*1080 {
+            buffer[3*i] = p[4*i+2]
+            buffer[3*i+1] = p[4*i+1]
+            buffer[3*i+2] = p[4*i]
+        }
+    }
+    stdout.write(rgb)
+    if action == "video-pair" {
+        guard let cover = ctx.makeImage() else { fail("无法读取视频封面。") }
+        encode(cover, jpeg:true)
+    }
+}
+
 func run() {
     let action = CommandLine.arguments[1]
     let data = FileHandle.standardInput.readDataToEndOfFile()
     if action == "jpeg" || action == "video" || action == "video-pair" {
         let image = load(data, prepared:true)
-        if action == "jpeg" {
-            let parameter = CommandLine.arguments[2]
-            if parameter.isEmpty { return encode(image, jpeg:true) }
-            // Apply the active RSZ vertical step to the 3:2 source before
-            // encoding. Use the 3840-wide 21:9 canvas (FP2 manual p.193).
-            guard let step = Int(parameter), (0x4001...0x8000).contains(step)
-                else { fail("反挤压倍率无效。") }
-            let ctx = surface(width,1620)
-            let rows = CGFloat(height*16384)/CGFloat(step)
-            ctx.draw(image,in:CGRect(x:0,y:(1620-rows)/2,width:CGFloat(width),height:rows))
-            guard let still = ctx.makeImage() else { fail("无法生成反挤压照片。") }
-            return encode(still, jpeg:true)
-        }
-        let ctx = surface(1920,1080)
-        ctx.draw(image,in:CGRect(x:0,y:-100,width:1920,height:1280))
-        let p = ctx.data!.assumingMemoryBound(to:UInt8.self)
-        var rgb = Data(count:1920*1080*3)
-        rgb.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
-            for i in 0..<1920*1080 {
-                buffer[3*i] = p[4*i+2]
-                buffer[3*i+1] = p[4*i+1]
-                buffer[3*i+2] = p[4*i]
-            }
-        }
-        stdout.write(rgb)
-        if action == "video-pair" {
-            guard let cover = ctx.makeImage() else { fail("无法读取视频封面。") }
-            encode(cover, jpeg:true)
-        }
-        return
+        return emitCapture(image, action:action, parameter:CommandLine.arguments[2])
     }
     let ctx = surface(width,height)
     var w = width, h = height
     if action.hasSuffix("-chart") {
         chart(ctx)
-    } else if action != "black" {
+    } else if action != "black" && !action.hasSuffix("-black") {
         let thumb = load(data, prepared:false)
         let factor = min(Double(width)/Double(thumb.width),Double(height)/Double(thumb.height))
         w = max(1,Int((Double(thumb.width)*factor).rounded()))
@@ -240,6 +248,10 @@ func run() {
     }
     applyR2Y(ctx,CommandLine.arguments[2],w,h)
     guard let scene = ctx.makeImage() else { fail("无法读取画面。") }
+    if action.hasPrefix("capture-") {
+        let mode = action.hasPrefix("capture-movie") ? "video-pair" : "jpeg"
+        return emitCapture(scene, action:mode, parameter:CommandLine.arguments[3])
+    }
     if action.hasPrefix("pair") || action.hasPrefix("preview") {
         let lcd = surface(1024,682)
         lcd.draw(scene,in:CGRect(x:0,y:0,width:1024,height:682))
@@ -248,5 +260,5 @@ func run() {
     if !action.hasPrefix("preview") { encode(scene,jpeg:false) }
 }
 
-guard CommandLine.arguments.count == 3 else { fail("参数错误。") }
+guard CommandLine.arguments.count == (CommandLine.arguments.dropFirst().first?.hasPrefix("capture-") == true ? 4 : 3) else { fail("参数错误。") }
 run()

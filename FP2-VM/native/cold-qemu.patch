@@ -1,0 +1,155 @@
+--- a/hw/core/fp2-board.c
++++ b/hw/core/fp2-board.c
+@@ -44,4 +44,10 @@
+     exit(24);
+ }
++/* Cold 1.01 only. Model a blank, trainable RAM pair with the
++ * 1002 training mailbox protocol, not an actual PHY calibration. */
++extern int arm_set_cpu_on_and_reset(uint64_t cpuid);
++static uint32_t training[0x1800000 / 4];
++static bool phy_ack[2];
++static uint32_t sdrc_request, sdrc_lock;
+ static uint64_t rd(void *opaque,hwaddr addr,unsigned size)
+ {
+@@ -55,4 +61,30 @@
+         return UINT32_MAX;
+     }
++    if (size == 4) {
++        if (addr == 0xd153080) {
++            return 0; /* Clock change has settled. */
++        }
++        if (addr >= 0x10000000 && addr < 0x11800000) {
++            unsigned ch = (addr >> 23) & 1;
++            switch (addr & ~0x800000ULL) {
++            case 0x10340010:
++                return phy_ack[ch];
++            case 0x103400c8:
++                return training[0x1340000 / 4] == 1 ? 7 : 0xff;
++            }
++            return training[(addr - 0x10000000) / 4];
++        }
++        if (addr >= 0x11800000 && addr < 0x13800000) {
++            switch (addr & 0x7fffff) {
++            case 0x7900:
++            case 0x7948:
++                return 0;
++            case 0x7940:
++                return sdrc_request == 0x100 ? 16 : 0;
++            case 0x7458:
++                return (sdrc_lock >> 16) & 1;
++            }
++        }
++    }
+     missing(addr,size,false);
+     return 0;
+@@ -68,4 +100,26 @@
+         return;
+     }
++    if (size == 4) {
++        if (addr >= 0x10000000 && addr < 0x11800000) {
++            if ((addr & ~0x800000ULL) == 0x103400c4) {
++                phy_ack[(addr >> 23) & 1] = !data;
++            }
++            training[(addr - 0x10000000) / 4] = data;
++            return;
++        }
++        if (addr >= 0x13800000 && addr < 0x13810000) {
++            if (addr == 0x13807800) {
++                sdrc_request = data;
++            }
++            if (addr == 0x13807458) {
++                sdrc_lock = data;
++            }
++            return;
++        }
++        if (addr == 0xd153000 || addr == 0xd153004 ||
++            addr == 0xd153080 || addr == 0xd153040) {
++            return;
++        }
++    }
+     missing(addr,size,true);
+ }
+@@ -88,4 +142,8 @@
+     memory_region_init_io(missing_io,NULL,&missing_ops,NULL,"fp2-unmapped",1ULL<<40);
+     memory_region_add_subregion_overlap(get_system_memory(),0,missing_io,-100);
++
++    add_ram("noc-14414",0x14414000,0x1000);
++    add_ram("noc-14c0c",0x14c0c000,0x1000);
++    add_ram("noc-2810b",0x2810b000,0x1000);
+     add_ram("boot",0x08200000,0x100000);
+     add_ram("sram",0x08400000,0x10000);
+@@ -273,4 +331,5 @@
+             object_property_set_int(core,"psci-conduit",1,&error_fatal);
+         }
++        object_property_set_int(core,"rvbar",0x8400000,&error_fatal);
+         qdev_realize(DEVICE(core),NULL,&error_fatal);
+         object_unref(core);
+@@ -356,4 +415,14 @@
+             memory_region_add_subregion(space,0,dram);
+             memory_region_add_subregion_overlap(space,0,sram,1);
++            /* The boot controller uses physical SRAM addresses for
++             * descriptors and low RAM destinations before DDR is ready. */
++            MemoryRegion *bootdma=g_new0(MemoryRegion,1);
++            memory_region_init_alias(bootdma,NULL,"boot-dma",get_system_memory(),
++                                     0x8200000,0x210000);
++            memory_region_add_subregion_overlap(space,0x8200000,bootdma,2);
++            MemoryRegion *descs=g_new0(MemoryRegion,1);
++            memory_region_init_alias(descs,NULL,"exs-dma",get_system_memory(),
++                                     0x18000000,0x10000);
++            memory_region_add_subregion_overlap(space,0x18000000,descs,2);
+             card_dma=space;
+             object_property_set_link(OBJECT(sd),"dma",OBJECT(space),&error_fatal);
+@@ -383,4 +452,5 @@
+             }
+             DeviceState *chip=qdev_new("emmc");
++            qdev_prop_set_uint64(chip,"boot-partition-size",4*1024*1024);
+             object_property_set_str(OBJECT(chip),"drive","internal",&error_fatal);
+             qdev_realize_and_unref(chip,bus,&error_fatal);
+--- a/hw/core/peripherals.inc
++++ b/hw/core/peripherals.inc
+@@ -577,4 +577,10 @@
+ {
+     FP2Bank *bank=opaque;
++    /* EL3 primary wrote the secondary reset vector to SRAM. */
++    if (bank->base + offset == 0xd154244 && size == 4 && value == 14) {
++        for (int i = 1; i < 4; i++) {
++            arm_set_cpu_on_and_reset(i);
++        }
++    }
+     if (bank==exs_int && !offset && size==4 && slot_bus) {
+         uint32_t status=ldl_le_p(bank->bytes)&~(uint32_t)value;
+--- a/hw/sd/sdhci.c
++++ b/hw/sd/sdhci.c
+@@ -1075,4 +1075,9 @@
+     case SDHC_NORINTSTS:
+         ret = s->norintsts | (s->errintsts << 16);
++        /* The polling boot driver acknowledges command completion before
++         * consuming ADMA completion. Keep the second event pending. */
++        if ((s->trnmod & SDHC_TRNS_DMA) && (ret & SDHC_NIS_CMDCMP)) {
++            ret &= ~SDHC_NIS_TRSCMP;
++        }
+         break;
+     case SDHC_NORINTSTSEN:
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -924,5 +924,5 @@
+     uint64_t sect;
+ 
+-    sd->fp2_fixed = sd_is_emmc(sd) && getenv("FP2_LIVE");
++    sd->fp2_fixed = sd_is_emmc(sd) && sd->boot_part_size != 0;
+     sd->fp2_length = 0;
+     trace_sdcard_reset();
+@@ -1125,5 +1125,5 @@
+     trace_sdcard_read_block(addr, len);
+     if (sd->fp2_fixed && sd->blk && sd->current_cmd == 18 &&
+-        len == sizeof(sd->data) && sd_part_offset(sd) == 0 &&
++        len == sizeof(sd->data) && sd_part_offset(sd) == 2 * sd->boot_part_size &&
+         addr < sd->size && len <= sd->size - addr) {
+         uint32_t chunk = MIN(sizeof(sd->fp2_read), sd->size - addr);
+@@ -1131,5 +1131,5 @@
+             addr - sd->fp2_base > sd->fp2_length - len) {
+             sd->fp2_length = 0;
+-            if (blk_pread(sd->blk, addr, chunk, sd->fp2_read, 0) == 0) {
++            if (blk_pread(sd->blk, addr + sd_part_offset(sd), chunk, sd->fp2_read, 0) == 0) {
+                 sd->fp2_base = addr;
+                 sd->fp2_length = chunk;

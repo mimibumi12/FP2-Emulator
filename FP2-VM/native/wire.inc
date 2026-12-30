@@ -10,8 +10,13 @@ typedef struct {
     uint32_t arm_byte, sub_byte, armed;
     uint32_t arm_seen, sub_seen;
     uint32_t arm_received, sub_received, paired_aa;
+    // USIO7 FIFO groups up to four consecutive clocks per handshake.
+    // Little-endian packing puts the first on-wire byte at bit 0.
+    uint32_t arm_word, sub_word, clocks;
+    // Written only when the RX CPU samples PA4, not by the poll timer.
+    uint32_t rx_request_sampled;
 } FP2Wire;
-G_STATIC_ASSERT(sizeof(FP2Wire)==19*sizeof(uint32_t));
+G_STATIC_ASSERT(sizeof(FP2Wire)==23*sizeof(uint32_t));
 static FP2Wire *wire;
 
 static void open_wire(void)

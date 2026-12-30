@@ -1,0 +1,18 @@
+--- a/target/rx/translate.c
++++ b/target/rx/translate.c
+@@ -766,5 +766,5 @@
+         mem = tcg_temp_new_i32();
+         tcg_gen_setcondi_i32(dc.cond, val, dc.value, 0);
+-        addr = rx_index_addr(ctx, mem, a->sz, a->ld, a->rd);
++        addr = rx_index_addr(ctx, mem, a->ld, a->sz, a->rd);
+         rx_gen_st(ctx, a->sz, val, addr);
+     } else {
+--- a/target/rx/disas.c
++++ b/target/rx/disas.c
+@@ -1414,5 +1414,5 @@
+     if (a->ld < 3) {
+         char dsp[8];
+-        rx_index_addr(ctx, dsp, a->sz, a->ld);
++        rx_index_addr(ctx, dsp, a->ld, a->sz);
+         prt("sc%s.%c\t%s[r%d]", cond[a->cd], size[a->sz], dsp, a->rd);
+     } else {

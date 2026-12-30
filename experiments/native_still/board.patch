@@ -1,0 +1,207 @@
+--- a/fp2-board.c
++++ b/fp2-board.c
+@@ -216,6 +216,7 @@
+ #include "peripherals.inc"
+ #include "display.inc"
+ #include "idmac.inc"
++#include "still_raster.inc"
+ #include "m20v-timer.inc"
+ #include "hw/intc/arm_gicv3_common.h"
+ static GICv3State *fp2_ic;
+--- a/peripherals.inc
++++ b/peripherals.inc
+@@ -34,6 +34,7 @@
+ #include "rsz.inc"
+ #include "r2y.inc"
+ #include "sensor.inc"
++#include "pre.inc"
+ #include "vip.inc"
+ 
+ static FP2Bank *pmc_adc;
+@@ -576,6 +577,10 @@
+ static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned size)
+ {
+     FP2Bank *bank=opaque;
++    if(size==4 && sensor_regs && b2r_bank) {
++        if (bank==sensor_regs && offset>=0x100000 && offset<0x108000 && pg_write(0,offset-0x100000,value))return;
++        if (bank==b2r_bank && offset<0x8000 && pg_write(1,offset,value))return;
++    }
+     if (bank==exs_int && !offset && size==4 && slot_bus) {
+         uint32_t status=ldl_le_p(bank->bytes)&~(uint32_t)value;
+         stl_le_p(bank->bytes,status);
+@@ -860,6 +865,7 @@
+             FP2Bank *out=fp_bank("im-output",0x16400000,0x80000);
+             if (getenv("FP2_PIPE")) {
+                 b2r_init(ic,aux_pro);
++                pg_init(ic);
+                 rsz_init(ic,out);
+             }
+             FP2Bank *ldc=fp_bank("im-aux-15",0x17150000,0x20000);
+--- a/sensor.inc
++++ b/sensor.inc
+@@ -272,6 +272,8 @@
+     for (unsigned i=0;i<8;i++) {
+         uint8_t *a=sensor_regs->bytes+0x5800+256*i;
+         local|=ldl_le_p(a+4)&ldl_le_p(a+8)&16;
++        a+=0x1800;
++        local|=ldl_le_p(a+0x1c)&ldl_le_p(a+0x20)&1;
+     }
+     qemu_set_irq(sensor_lines[0],local!=0);
+     qemu_set_irq(sensor_lines[1],(sg&0x01010101)!=0 || (input&1));
+@@ -313,6 +315,14 @@
+                     arrived|=1u<<i;
+                 }
+             }
++            // 1002 / IRQ180. +0xa4e6c acknowledges PWCH; +0x39b608
++            // uses bit 0 per channel. Deliver only on a real receiver edge.
++            for (unsigned i=0;i<8;i++) {
++                uint8_t *a=r+0x7000+256*i;
++                if ((ldl_le_p(a+0x1c)&1) && (ldl_le_p(a)&3)==1 && arrived) {
++                    stl_le_p(a+0x20,ldl_le_p(a+0x20)|1);
++                }
++            }
+             static unsigned logged;
+             if (arrived && logged++<8)
+                 fprintf(stderr,"SENSOR image=%x\n",arrived);
+@@ -363,10 +373,18 @@
+         sensor_lines_update();
+         return true;
+     }
++    if (offset>=0x7000 && offset<0x7800) {
++        uint8_t *a=bank->bytes+offset;
++        unsigned reg=offset&255;
++        if(reg==0x20)value=ldl_le_p(a)&~value;
++        if(reg==0 && !(value&3)) value|=2;
++        stl_le_p(a,value);
++        sensor_lines_update();
++        return true;
++    }
+     if ((offset>=0x2c00 && offset<0x3000 && (offset&255)==8) ||
+         (offset>=0x4000 && offset<0x5200 && (offset&255)==8) ||
+-        (offset>=0x6000 && offset<0x6200 && (offset&255)==8) ||
+-        (offset>=0x7000 && offset<0x7800 && (offset&255)==0x20)) {
++        (offset>=0x6000 && offset<0x6200 && (offset&255)==8)) {
+         uint8_t *a=bank->bytes+offset;
+         stl_le_p(a,ldl_le_p(a)&~value);
+         return true;
+--- a/r2y.inc
++++ b/r2y.inc
+@@ -73,10 +73,24 @@
+     }
+     qemu_set_irq(r2y_lines[index],pending!=0);
+ }
++static QEMUTimer *still_r2y;
++static void r2y_complete(void *unused)
++{
++    uint8_t *r=r2y_bank->bytes;
++    if((ldl_le_p(r+0x9100)&3)!=1 || (ldl_le_p(r)&0x300)!=0x100)return;
++    unsigned e=ldl_le_p(r+0x9040)&0x131;
++    stl_le_p(r+0x9044,ldl_le_p(r+0x9044)|e);
++    fprintf(stderr,"R2Y capture irq=%x\n",e);
++    r2y_update(0,false);
++}
+ static bool r2y_write(FP2Bank *bank, hwaddr offset, uint64_t value, unsigned size)
+ {
+     if (bank!=r2y_bank || size!=4) return false;
+     unsigned reg=offset&0x7ffff;
++    if (offset==0x9100) {
++        if((value&3)==1)timer_mod(still_r2y,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+800000);
++        else timer_del(still_r2y);
++    }
+     for(unsigned i=0;i<ARRAY_SIZE(r2y_status);i++) {
+         unsigned status=r2y_status[i];
+         if (reg!=status && reg!=status-4) continue;
+@@ -91,6 +105,7 @@
+ static void r2y_init(DeviceState *ic,FP2Bank *bank)
+ {
+     r2y_bank=bank;
++    still_r2y=timer_new_ns(QEMU_CLOCK_VIRTUAL,r2y_complete,NULL);
+     for(int i=0;i<2;i++)
+         r2y_lines[i]=qdev_get_gpio_in(ic,177+i-32);
+ }
+--- a/rsz.inc
++++ b/rsz.inc
+@@ -97,6 +97,7 @@
+     playback_revision++;
+ }
+ 
++static void still_raster(uint8_t *,uint8_t *,uint8_t *);
+ static void rsz_complete(void *opaque)
+ {
+     unsigned ch=GPOINTER_TO_UINT(opaque);
+@@ -112,6 +113,7 @@
+         if (!(routes&(1u<<i))) continue;
+         uint8_t *out=b+0x22000+i*256;
+         rsz_jpeg(src,out,b+0x23000+i*256);
++        still_raster(src,out,b+0x23000+i*256);
+         uint32_t mask=ldl_le_p(out+0x18);
+         if (rsz_reports++<24)
+             fprintf(stderr,"RSZ ch=%u dst=%u en=%x src=%x\n",ch,i,mask,ldl_le_p(src+0x18));
+--- a/idmac.inc
++++ b/idmac.inc
+@@ -11,9 +11,15 @@
+ // bounded high DDR window. Each side must fit entirely in its own bank.
+ #define PLAYBACK_BASE 0x5e0000000ULL
+ static MemoryRegion playback_ddr;
++#define CAP_BASE 0x5f0000000ULL
++static MemoryRegion cap_ddr;
+ 
+ static MemoryRegion *idma_window(uint64_t addr, uint64_t *base)
+ {
++    if (addr>=CAP_BASE) {
++        *base=CAP_BASE;
++        return &cap_ddr;
++    }
+     if (addr>=PLAYBACK_BASE) {
+         *base=PLAYBACK_BASE;
+         return &playback_ddr;
+@@ -36,7 +42,7 @@
+     uint32_t from_pitch=r[7], to_pitch=r[8];
+     unsigned value=r[6] & 0xffffff;
+     // The playback index also fills grey thumbnail tiles (e.g. 0x4444).
+-    bool clear=(r[5]&1) && !src && !from_pitch && (value&255)==((value>>8)&255);
++    bool clear=(r[5]&1) && !src && !from_pitch && ((value&255)==((value>>8)&255) || (r[5]==0x11 && value==128));
+     uint64_t from_base, to_base;
+     MemoryRegion *from=idma_window(src,&from_base);
+     MemoryRegion *to=idma_window(dst,&to_base);
+@@ -97,6 +103,8 @@
+ {
+     memory_region_init_ram(&playback_ddr,NULL,"playback-ddr",0x2000000,&error_fatal);
+     memory_region_add_subregion(get_system_memory(),PLAYBACK_BASE,&playback_ddr);
++    memory_region_init_ram(&cap_ddr,NULL,"still-ddr",0x10000000,&error_fatal);
++    memory_region_add_subregion(get_system_memory(),CAP_BASE,&cap_ddr);
+     MemoryRegion *region=g_new0(MemoryRegion,1);
+     for(int i=0;i<2;i++)image_copy[i].irq=qdev_get_gpio_in(ic,169+i-32);
+     memory_region_init_io(region,NULL,&copy_ops,NULL,"image-copy",0x100);
+--- a/jpeg.inc
++++ b/jpeg.inc
+@@ -97,11 +97,19 @@
+     return true;
+ }
+ 
++#include "encode.inc"
+ static void jpeg_done(void *opaque)
+ {
+     FP2Bank *bank=opaque;
+     uint8_t *b=bank->bytes;
+-    bool decoded=jpeg_decode(b);
++    bool encode=!(ldl_le_p(b)&8);
++    unsigned len=encode?jpeg_encode(b):0;
++    bool decoded=encode ? len!=0 : jpeg_decode(b);
++    if(encode) {
++        stl_le_p(b+0x20,len);
++        stl_le_p(b+0x470,ldl_le_p(b+0x41c)&0xffff);
++        stl_le_p(b+0x474,len);
++    }
+     // +0x74baa8 selects IRQ 152. +0x9d960 checks stream completion,
+     // frame status at +0x2c and both DMA completions at +0x480.
+     stl_le_p(b+4,0);
+@@ -116,7 +124,7 @@
+ {
+     uint8_t *b=bank->bytes;
+     if (offset==0x404 && (*value&0xc000)==0x4000 &&
+-        (ldl_le_p(b)&8) && (ldl_le_p(b+4)&1)) {
++        (ldl_le_p(b+4)&1)) {
+         // Estimated transaction time. Deliver completion outside the
+         // issuing write so the stock interrupt handler can acknowledge it.
+         timer_mod(jpeg_timer,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+5000000);

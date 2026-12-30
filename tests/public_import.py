@@ -53,7 +53,11 @@ def boot_menu():
                 if sent and digest == '07575be14c':
                     print('Original FP2 menu', digest, flush=True)
                     return
-                if not sent and digest in ('861fc6e418', '8dc23a6917'):
+                # The SD upgrade package changes only the remaining-shot
+                # counter (x=902..950, y=9..42). Pin both full scanouts.
+                chart=(('7572bfafb8','4b8c059eb4') if state.get('nativeStill')
+                       else ('861fc6e418','8dc23a6917'))
+                if not sent and digest in chart:
                     with call('key', b'm') as result:
                         assert result.status == 204
                     sent = True

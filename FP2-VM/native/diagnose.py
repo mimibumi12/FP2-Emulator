@@ -126,7 +126,10 @@ def printk_records(ram):
     return logs
 
 def limit():
-    resource.setrlimit(resource.RLIMIT_FSIZE,(32*1024*1024,32*1024*1024))
+    # Persistent eMMC writes may target the private area near the end of
+    # the sparse 64 GiB lab file. Keep the normal diagnostic limit elsewhere.
+    maximum=((64<<30)+(8<<20)) if os.getenv('FP2_SYSTEM_DISK') else (32<<20)
+    resource.setrlimit(resource.RLIMIT_FSIZE,(maximum,maximum))
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 
 @contextmanager
@@ -151,7 +154,7 @@ def desktop_panel(temp,enabled):
                     viewer.kill()
 
 
-def studio_initrd(segments):
+def studio_initrd(segments, *, use_cache=True):
     """Boot the same 1002 initramfs, already inflated by the host.
 
     Guest gzip decompression delays Linux usbipcu until after the RTOS
@@ -162,7 +165,7 @@ def studio_initrd(segments):
     image = ROOT/'filesystems'/'1002.cpio'
     expected = '0cd0db838d0aa8cf8631ddb85ef9c75ef05d6309f36f7a7d6a43fade1db9246c'
     try:
-        data = image.read_bytes()
+        data = image.read_bytes() if use_cache else b''
     except OSError:
         data = b''
     if hashlib.sha256(data).hexdigest()!=expected:
@@ -181,7 +184,17 @@ def studio_initrd(segments):
 
 def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=False):
     idx={'startup':0,'app':1}[stage]
-    segments=parts(name)
+    system = Path(os.environ['FP2_SYSTEM_DISK']) if os.getenv('FP2_SYSTEM_DISK') else None
+    rx_image = None
+    update_board = system and (system/'emmc.img').exists()
+    native_sd = update_board and os.getenv('FP2_NATIVE_SD')=='1'
+    if system:
+        if not getattr(live,'studio',False) or stage!='app' or name!='1002' or os.getenv('FP2_STUDIO_PACKAGE'):
+            raise ValueError('持久化实验盘只支持原厂 1.01。')
+        import system_disk
+        segments,rx_image=system_disk.boot(system)
+    else:
+        segments=parts(name)
     data=segments[idx]
     start=(0x8200000,0x4d3000000)[idx]
     model='cortex-a53'+(',has_el3=off,has_el2=off' if idx else '')
@@ -204,7 +217,7 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
         if profile!='menu' or name!='1002':
             raise ValueError('Live preview requires menu and 1002')
         if studio:
-            studio_initrd(segments)
+            studio_initrd(segments, use_cache=not system)
         env['FP2_LIVE']='1'
         if not studio:env['FP2_KEY_TRACE']='1'
         env.pop('FP2_KEYS',None)
@@ -220,7 +233,14 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
         temp=Path(name)
         (temp/'part').write_bytes(data)
         (temp/'part').chmod(0o400)
-        cmd=[str(QEMU),'-M',board,'-cpu',model,'-accel','tcg,thread=multi' if 'MT' in flags else 'tcg,thread=single',
+        executable=QEMU
+        if update_board:
+            record['rx_flash']=str((system/'rx.img').absolute())
+            model_name='native-update-qemu-system-aarch64' if native_sd else 'update-qemu-system-aarch64'
+            executable=QEMU.with_name(model_name)
+            if QEMU.parent.name=='qbuild':
+                executable=QEMU.parent.parent/model_name
+        cmd=[str(executable),'-M',board,'-cpu',model,'-accel','tcg,thread=multi' if 'MT' in flags else 'tcg,thread=single',
              '-nodefaults','-no-user-config','-display','none','-monitor','stdio',
              '-serial','none','-nic','none','-no-reboot','-d','int,guest_errors',
              '-D','run.log','-device',f'loader,file=part,addr={start:#x},force-raw=on,cpu-num=0']
@@ -257,10 +277,18 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
                 cmd+=['-device',f'loader,addr={start:#x},cpu-num={j}']
         if 'MEDIA' in flags:
             if not studio:cmd+=['-trace','enable=sdhci_send_command']
+            if studio and (system or os.getenv('FP2_SD_UPDATE')):
+                for event in ('sdhci_send_command','blk_co_preadv','blk_co_pwritev'):
+                    cmd+=['-trace','enable='+event]
             if os.getenv('FP2_SD_LOG'):
                 cmd+=['-trace','enable=sdhci_access']
-            # Fresh sparse guest-only medium. No hardware or persistent host disk.
-            if 'EXFAT' in flags:
+            # Normal Studio uses a disposable sparse disk. Only the isolated
+            # update lab persists writes in its validated image.
+            if system:
+                (temp/'internal.img').symlink_to(system/('emmc.img' if update_board else 'internal.img'))
+                (temp/'internal.entries').write_text('[]')
+                record['icon_media_sha256']=system_disk.ICON_SHA
+            elif 'EXFAT' in flags:
                 from media import make_image
                 if 'ICONS' in flags:
                     pixels=make_image(temp,data)
@@ -272,13 +300,21 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
                 with (temp/'internal.img').open('xb') as disk:
                     disk.truncate((64 if 'PHY' in flags else 8)*1024**3)
             options='if=none,id=internal,file=internal.img,format=raw'
-            if 'PHY' in flags:
+            if system:
+                options+=',cache=writeback' if update_board else ',cache=writethrough'
+            elif 'PHY' in flags:
                 options+=',snapshot=on'
             cmd+=['-drive',options]
             if getattr(live,'virtual_sd',False):
-                from media import make_card
-                make_card(temp,live.card_root,
-                          internal_root=live.card_root.with_name('Internal') if live.card_root else None)
+                update=Path(os.environ['FP2_SD_UPDATE']) if os.getenv('FP2_SD_UPDATE') else None
+                if native_sd:
+                    from native_sd import attach
+                    attach(temp,live.card_root,update)
+                else:
+                    from media import make_card
+                    make_card(temp,live.card_root,
+                              internal_root=live.card_root.with_name('Internal') if live.card_root and not system else None,
+                              update_bin=update)
                 if ssd_root:=getattr(live,'ssd_root',None):
                     from media import _populate
                     _populate(make_image(temp,filename='ssd.img',end=0x8000000),ssd_root)
@@ -286,7 +322,8 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
                     cmd+=['-drive','if=none,id=ssd,file=ssd.img,format=raw,snapshot=on',
                           '-device','usb-storage,drive=ssd,removable=off']
                 env['FP2_CARD']='1'
-                cmd+=['-drive','if=none,id=sdcard,file=sd.img,format=raw,snapshot=on']
+                policy='cache=writeback' if native_sd else 'snapshot=on'
+                cmd+=['-drive','if=none,id=sdcard,file=sd.img,format=raw,'+policy]
             if 'MMC' not in flags:
                 cmd+=['-device','emmc,drive=internal']
         if 'UART' in flags and not os.getenv("FP2_FAULT_LOG"):
@@ -312,7 +349,7 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
             for event in ('dist_write','icc_igrpen_write','icc_pmr_write','redist_write','dist_set_irq'):
                 cmd+=['-trace','enable='+('gicv3_'+event if not event.startswith('gic') else event)]
         # A log file avoids guest stalls when monitor output exceeds pipe capacity.
-        with desktop_panel(temp,live) as viewer, companion(temp,record,limit) as rx, (temp/'monitor.log').open('wb') as monitor, subprocess.Popen(
+        with desktop_panel(temp,live) as viewer, companion(temp,record,limit,rx_image) as rx, (temp/'monitor.log').open('wb') as monitor, subprocess.Popen(
                               cmd,cwd=temp,env=env,stdin=subprocess.PIPE,stdout=monitor,
                               stderr=subprocess.STDOUT,preexec_fn=limit) as proc:
             try:

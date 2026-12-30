@@ -62,10 +62,17 @@ async function test(){
   assert.equal((await state()).state,'setup')
   assert((await pick(resolve(__dirname,'../原厂资料/FP2_V101.BIN'))).ready)
   await page.waitForSelector('body[data-state=running]',{timeout:40000})
-  assert.equal(await page.textContent('#version'),'FW 1.01')
+  const persistent=app&&existsSync(join(app,'MacOS/native-update-qemu-system-aarch64'))
+  assert.equal(await page.textContent('#version'),persistent?'FW 1.01.3288':'FW 1.01')
   assert(await page.isEnabled('#power'))
   await page.click('#firmware')
   await page.waitForSelector('#firmwareList input:checked')
+  if(persistent){
+   assert.equal(await page.locator('#switchMode,#studioModes').count(),0)
+   assert(await page.isHidden('#switchFirmware'))
+   assert(await page.isEnabled('#importFirmware'))
+   if(process.argv[4])await page.locator('#firmwarePanel').screenshot({path:process.argv[4]})
+  }
   assert.deepEqual(readdirSync(original),['FP2_V101.BIN'])
   assert.deepEqual(errors,[])
   console.log('OK · 先显示机身、取消、错误重选、电源保护、原窗口启动、固件管理')

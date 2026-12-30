@@ -148,7 +148,7 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         let panel=NSOpenPanel()
         panel.title=setup ? "选择 FP2 1.01 原厂固件" : "导入 FP2 固件"
         panel.message=setup ? "请选择完整的 FP2_V101.BIN。校验后保存在本机，下次打开自动加载。"
-                            : "选择 FP2 1.01 升级包、segments 文件夹、images/1002/01_main.bin 或 resources/3004 文件夹。"
+                            : "选择受支持的 FP2 升级包、同版主程序 BIN、segments 文件夹或 resources/3004 图标文件夹。"
         panel.prompt=setup ? "导入并启动" : "导入"
         panel.canChooseDirectories = !setup
         panel.canChooseFiles=true
@@ -186,8 +186,11 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             window.toggleFullScreen(nil)
         case "card", "internal":
             let volume = message.body as? String == "internal" ? "Internal" : "SD"
+            let environment = ProcessInfo.processInfo.environment
+            let lab = environment["FP2_UPDATE_LAB"] == "1"
+            let folder = environment["FP2_STUDIO_SD_FIXTURE"] == nil ? "UpdateLab/" : "UpdateLab3290/"
             let directory = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support/FP2 Studio/1002/"+volume, isDirectory:true)
+                .appendingPathComponent("Library/Application Support/FP2 Studio/1002/" + (lab ? folder : "") + volume, isDirectory:true)
             do {
                 try FileManager.default.createDirectory(at:directory, withIntermediateDirectories:true)
                 if !NSWorkspace.shared.open(directory) { throw CocoaError(.fileReadUnknown) }

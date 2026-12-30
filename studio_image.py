@@ -41,7 +41,7 @@ def profile(screen):
 
 
 def _run(action, data, profile=None, step=0):
-    if action == 'black':
+    if action == 'black' or action.endswith(('-black','-chart')):
         data = b''
     elif data is None and action in ('pair', 'preview', 'png'):
         action += '-chart'
@@ -52,7 +52,10 @@ def _run(action, data, profile=None, step=0):
     if action=="jpeg" and step:
         params=str(step)
     try:
-        result = subprocess.run([TOOL, action, params],
+        args=[TOOL, action, params]
+        if action.startswith('capture-'):
+            args.append(str(step) if step else '')
+        result = subprocess.run(args,
                                 input=data, capture_output=True, timeout=14)
     except subprocess.TimeoutExpired:
         raise ValueError('处理图片超时，请缩小图片后再试。') from None
@@ -94,7 +97,23 @@ def video_frame(data):
 def video_pair(data):
     """One 16:9 crop for the recorder and its matching JPEG cover."""
     output=_run('video-pair',data)
+    return _split_video(output)
+
+
+def _split_video(output):
     offset=1920*1080*3
     if not output.startswith(b'\xff\xd8',offset) or not output.endswith(b'\xff\xd9'):
         raise ValueError('视频封面不完整。')
     return output[:offset],output[offset:]
+
+
+def capture(source, data, profile, step=0, *, movie=False):
+    """Existing local encoder, using the R2Y and RSZ state at shutter time."""
+    suffix={'black':'-black','chart':'-chart','image':''}[source]
+    action=('capture-movie' if movie else 'capture-photo')+suffix
+    result=_run(action,data,None if source=='black' else profile,step)
+    if movie:
+        return _split_video(result)
+    if not result.startswith(b'\xff\xd8') or not result.endswith(b'\xff\xd9'):
+        raise ValueError('输出照片不完整。')
+    return result

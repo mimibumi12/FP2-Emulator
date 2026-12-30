@@ -163,7 +163,7 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
   if(!audioTest.disabled)audioTest.checked=!!info.audioTest
   if(sdExchange!==info.sdExchange){
    sdExchange=info.sdExchange
-   $('#sdHint').textContent=sdExchange?'按播放键自动更新 SD 卡。':'当前固件需重启载入 SD 卡新文件。'
+   $('#sdHint').textContent=info.nativeStill?'照片由机身写入所选存储。':sdExchange?'按播放键自动更新 SD 卡。':'当前固件需重启载入 SD 卡新文件。'
   }
   medium=info.storage==='internal'?'内置存储':'SD 卡'
   $('#card span').textContent=info.storage==='usb'?'USB':info.storage==='internal'?'内置':'SD'

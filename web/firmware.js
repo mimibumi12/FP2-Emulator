@@ -4,8 +4,12 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
  const panel=$('#firmwarePanel'),list=$('#firmwareList'),notice=$('#firmwareNotice')
  const open=$('#firmware'),close=$('#closeFirmware'),pick=$('#importFirmware'),run=$('#switchFirmware')
  let active='',selected='',busy='',writable=false
- function update(id){
-  if(id===undefined||id===active)return
+ const versions=new Map()
+ function update(id,version){
+  if(id===undefined)return
+  const changed=version&&version!==versions.get(id)
+  if(version)versions.set(id,version)
+  if(!changed&&id===active)return
   active=id
   const setup=id===null
   open.disabled=false
@@ -18,9 +22,10 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
    return
   }
   open.setAttribute('aria-controls',panel.id)
-  const tag=id==='builtin'?'1.01':id.slice(0,8)
+  const base=versions.get(id)
+  const tag=id==='builtin'?(base||'1.01'):(base?base+' · ':'')+id.slice(0,8)
   $('#version').textContent='FW '+tag
-  open.title='固件管理 · '+(id==='builtin'?'本机原厂 1.01':'本机副本 '+tag)
+  open.title='固件管理 · '+(id==='builtin'?'机身固件 '+tag:'本机副本 '+tag)
  }
  function message(text,error=false){
   notice.textContent=text
@@ -30,6 +35,7 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
   busy=task
   close.disabled=!!busy
   pick.disabled=!!busy||!desktop||!writable
+  run.hidden=!selected||selected===active
   run.disabled=!!busy||!selected||selected===active
   run.textContent=busy==='switch'?'正在重启…':selected==='builtin'&&active!=='builtin'?'切回默认并重启':'切换并重启'
   list.inert=!!busy
@@ -41,9 +47,11 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
   radio.checked=item.id===selected
   name.textContent=item.name
   name.title=item.name
-  detail.textContent=item.id==='builtin'?'本机原厂':
+  detail.textContent=item.id==='builtin'?(item.installed?'机身固件':'本机原厂'):
+    (item.version?'FP2 '+item.version+' · ':'')+
     (item.custom?'自定义 · '+item.changed.join(' / '):'原厂副本')+' · '+item.id.slice(0,8)
   body.append(name,detail)
+  if(item.installed)label.dataset.installed=''
   label.append(radio,body)
   if(item.id===active){
    const marker=document.createElement('em')
@@ -55,7 +63,7 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
  function hint(){
   if(!desktop)return message('请在 Mac 版 FP2 Studio 中导入固件。')
   if(!writable)return message('当前窗口无法写入固件库。')
-  message('各副本独立保存设置，共用虚拟 SD 卡和内置存储。重新打开应用时使用本机默认固件。')
+  message(list.querySelector('[data-installed]')?'机身升级请在 SYSTEM 第 5 页选择「固件更新 → 相机」。':'各副本独立保存设置，共用虚拟 SD 卡和内置存储。重新打开应用时使用本机默认固件。')
  }
  async function load(id){
   controls('load')
@@ -64,7 +72,11 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
    const response=await fetch('/api/firmware',{cache:'no-store',signal:AbortSignal.timeout(8000)})
    if(!response.ok)throw Error()
    const data=await response.json()
-   update(data.active)
+   if(data.supported?.length){
+    $('#supportedBins').textContent=data.supported.map(s=>s.filename).join('、')
+   }
+   update(data.active,data.items.find(i=>i.id===data.active)?.version)
+   for(const item of data.items)if(item.version)versions.set(item.id,item.version)
    writable=data.writable
    selected=id||active
    list.replaceChildren(...data.items.map(row))

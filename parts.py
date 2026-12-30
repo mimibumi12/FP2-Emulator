@@ -43,6 +43,8 @@ MOUNT_COLLAR = [1649,1650,1652,1653,1654,3382,3463,3464,3465,3466,3467,
                 3967,3968,3969,3971]
 # End returns of the stationary front dial trim (same finish as face 2119).
 DIAL_RETURNS = [3365,3369]
+# Fixed rim, chamfer and inner wall of the two slide switches.
+SWITCH_RIMS = [*range(4332,4340),*range(4574,4587),*range(4614,4620)]
 
 def coat_ring(xyz,normals,record):
     """Unroll the cylindrical walls and fillets without stretching the grain."""
@@ -220,6 +222,26 @@ def main():
             if group==list(PARTS).index('MODE_SWITCH')+1 and material==10:
                 material=4
             groups[group].append(dict(material=material,attributes=fields,indices=write_attr(index,True)))
+    def switch_coat(xyz,normal,tri):
+        # Same CAD-space UVs as the printed top. Project vertical walls
+        # separately so the 16 mm grain doesn't smear down the sides.
+        axis=np.abs(normal[tri].mean(axis=1)).argmax(axis=1)
+        packed,index=np.unique(tri+axis[:,None]*len(xyz),return_inverse=True)
+        axis,source=np.divmod(packed,len(xyz))
+        xyz,normal=xyz[source],normal[source]
+        u=np.array([[0,0,-1],[-1,0,0],[-1,0,0]])[axis]
+        v=np.array([[0,-1,0],[0,0,1],[0,-1,0]])[axis]
+        coords=xyz/SCALE+CENTER
+        uv=np.column_stack([(coords*d*np.sign(SCALE)).sum(1) for d in (u,v)])/16
+        tangent=u-normal*(u*normal).sum(1)[:,None]
+        tangent/=np.linalg.norm(tangent,axis=1,keepdims=True)
+        sign=np.sign((np.cross(normal,tangent)*v).sum(1))
+        assert np.all(np.abs(sign)==1)
+        fields=dict(POSITION=write_attr(xyz,pos=True),NORMAL=write_attr(normal),
+                    TEXCOORD_0=write_attr(uv.astype('<f4')),
+                    TANGENT=write_attr(np.column_stack([tangent,sign]).astype('<f4')))
+        return dict(material=0,attributes=fields,indices=write_attr(index.ravel(),True))
+
     cursor=0
     for p in primitives:
         count=len(triangles(p))
@@ -247,12 +269,17 @@ def main():
             fields=dict(POSITION=write_attr(xyz[j],pos=True),NORMAL=write_attr(normal[j]),
                         TEXCOORD_0=write_attr(uv.astype('<f4')),TANGENT=write_attr(tangent[j].astype('<f4')))
             groups[0].append(dict(material=0,attributes=fields,indices=write_attr(index,True)))
+        rims=np.isin(ids_here,SWITCH_RIMS)
+        if rims.any():
+            assert p['material']==2 and not lookup[ids_here[rims]].any()
+            xyz,normal=[attr(g,b,p['attributes'][k]) for k in ('POSITION','NORMAL')]
+            groups[0].append(switch_coat(xyz,normal,triangles(p)[rims]))
         trim=np.isin(ids_here,DIAL_RETURNS)
         if trim.any():
             assert p['material']==0 and not lookup[ids_here[trim]].any()
             attrs={name:p['attributes'][name] for name in ('POSITION','NORMAL')}
             split(dict(p,material=2,attributes=attrs),lookup[ids_here[trim]],triangles(p)[trim])
-        mask=trim|np.isin(ids_here,REC_WELL+REC_FLOOR+MOUNT_COLLAR)
+        mask=rims|trim|np.isin(ids_here,REC_WELL+REC_FLOOR+MOUNT_COLLAR)
         if mask.any():
             split(p,lookup[ids_here[~mask]],triangles(p)[~mask])
             cursor+=count
@@ -304,11 +331,15 @@ def main():
         center=(edge.min(0)+edge.max(0))/2
         dx,_,dz=(edge-center).T
         pts=np.vstack([center,edge[np.argsort(np.arctan2(-dz,dx))]])
-        fields={'POSITION':write_attr(((pts-CENTER)*SCALE).astype('<f4'),pos=True),
-                'NORMAL':write_attr(np.tile([0,1,0],(len(pts),1)).astype('<f4'))}
+        xyz=((pts-CENTER)*SCALE).astype('<f4')
+        normal=np.tile([0,1,0],(len(pts),1)).astype('<f4')
         index=np.arange(1,len(pts))
         tri=np.stack([np.zeros_like(index),index,np.roll(index,-1)],axis=1)
-        node(name,[dict(material=mat,attributes=fields,indices=write_attr(tri.ravel(),True))])
+        if mat==0:
+            node(name,[switch_coat(xyz,normal,tri)])
+        else:
+            fields=dict(POSITION=write_attr(xyz,pos=True),NORMAL=write_attr(normal))
+            node(name,[dict(material=mat,attributes=fields,indices=write_attr(tri.ravel(),True))])
 
     # Share the full lower contour of each CAD wall, including both arcs.
     verts,tris=m['v'],m['t']
@@ -317,7 +348,7 @@ def main():
         edge=verts[np.unique(tris[np.isin(ids,faces)])]
         edge=np.unique(edge[np.isclose(edge[:,1],32.85)].round(7),axis=0)
         assert len(edge)==54
-        inlay(name,3,edge)
+        inlay(name,0,edge)
     # Markings stay on the floor when the caps slide over them.
     angle=np.arange(96)*2*np.pi/96
     for name,mat,x,z in [('CINE indicator',10,-8.3,-4),('Power indicator',9,-29.2,2.8)]:

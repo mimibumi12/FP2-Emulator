@@ -1,10 +1,56 @@
 // Local RX candidate clock model. Flag layout follows the RX113 manual;
 // the exact MCU in the camera remains to be identified.
+#include "system/runstate.h"
+#include "system/address-spaces.h"
 #include "rx-ports.inc"
 static uint8_t sysregs[0x1000];
 static int64_t ready_ns[4];
 static const unsigned controls[]={0x32,0x2a,0x36,0x2c};
 static const unsigned masks[]={1,4,8,32};
+
+// 2000.bin RAM command 0x0b stores a warm-start selector at SRAM 0x300,
+// powers down the rails and issues SWRR. Preserve SRAM, not I/O latches.
+// On restart the RX boot path tests RSTSR2.SWRF before consuming it.
+static bool swrr_pending;
+static uint8_t warm_selector;
+static void fp_rx_reset(void *opaque)
+{
+    if (!swrr_pending) return;
+    swrr_pending=false;
+    memset(sysregs,0,sizeof(sysregs));
+    memset(ready_ns,0,sizeof(ready_ns));
+    memset(rx_regs,0,sizeof(rx_regs));
+    sysregs[0xc0]=4;
+    timer_del(riic_byte_timer);
+    timer_del(rx_compare);
+    reading=pending_index=pending_address=false;
+    rx_pos=tx_pos=spi_len=0;
+    pa4_sampled=false;
+    pa4_level=pa4_edges=0;
+    if (wire) {
+        wire_set(armed,0);
+        wire_set(spi_enabled,0);
+        if (wire_read(ready)) {
+            wire_set(ready,0);
+            wire_count(ready_edges);
+        }
+        last_clock=wire_read(transactions);
+        timer_mod(wire_poll,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+50000);
+    }
+#ifdef FP2_RX_FLASH_MODEL
+    rx_flash_reload(NULL);
+#endif
+    // The RX gdbsim CPU is not connected to the machine reset tree.
+    // rom_ptr() may also still refer to the power-on copy, so sample
+    // the actual boot vector from code flash after the peripheral reset.
+    CPUState *cpu=qemu_get_cpu(0);
+    uint8_t vector[4];
+    cpu_reset(cpu);
+    cpu_physical_memory_read(0xfffffffc,vector,sizeof(vector));
+    cpu_set_pc(cpu,ldl_le_p(vector));
+    cpu_physical_memory_read(0x300,&warm_selector,1);
+    fprintf(stderr,"RX SWRR reset, retained=%u\n",warm_selector);
+}
 
 static uint64_t fp_clock_read(void *opaque,hwaddr addr,unsigned size)
 {
@@ -19,6 +65,23 @@ static uint64_t fp_clock_read(void *opaque,hwaddr addr,unsigned size)
 }
 static void fp_clock_write(void *opaque,hwaddr addr,uint64_t val,unsigned size)
 {
+    if (addr==0xc2 && size==2 && val==0xa501 &&
+        (lduw_le_p(sysregs+0x3fe)&0xff02)==0xa502 && !swrr_pending) {
+        swrr_pending=true;
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+        return;
+    }
+    if (addr==0xc0 && size==1 && (sysregs[0xc0]&4) && !(val&4)) {
+        uint8_t consumed=0;
+        cpu_physical_memory_read(0x116b,&consumed,1);
+        fprintf(stderr,"RX SWRF cleared, selector=%u latched=%u\n",warm_selector,consumed);
+        if (getenv("FP2_UPDATE_DISK") && warm_selector==consumed &&
+            (consumed==1 || consumed==2)) {
+            if (!g_file_set_contents("power.cycle",(const char *)&consumed,1,NULL))
+                error_report("FP2 could not publish the power-cycle request");
+        }
+        warm_selector=0;
+    }
     stn_le_p(sysregs+addr,size,val);
     for(unsigned i=0;i<4;i++) {
         if (addr==controls[i]) {
@@ -33,6 +96,9 @@ static const MemoryRegionOps fp_clock_ops={
 static void fp_rx_devices(MemoryRegion *sysmem, RXICUState *controller)
 {
     rx_icu=controller;
+    rx_flash_init(sysmem);
+    qemu_register_reset_nosnapshotload(fp_rx_reset,NULL);
+    rx_compare=timer_new_ns(QEMU_CLOCK_VIRTUAL,rx_compare_tick,NULL);
     if (getenv("RX_BATTERY")) {
         // 12-bit ADC channels scaled by the subcontroller at 0xfffeb4e1.
         stw_be_p(files[0x69]+0x36,2184); // VBAT = 8 V

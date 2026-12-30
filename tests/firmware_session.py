@@ -20,6 +20,8 @@ def check(home, runtime, executable):
     # A first 1002 scanout can precede publication of the scene. Require
     # the composited reference chart, with or without the blinking ISO.
     chart=('861fc6e418','8dc23a6917')
+    # Counter differs on a real mounted card with the upgrade payload.
+    camera_chart=('7572bfafb8','4b8c059eb4')
     profile=home/'Library/Application Support/FP2 Studio/1002'
     source=home/'自定义测试版'/'segments'
     source.mkdir(parents=True)
@@ -71,8 +73,9 @@ def check(home, runtime, executable):
                     if icons:
                         if h=='2dd81af251':return h,pixels
                         continue
-                    if menu and (h in chart or h in ('d9a7ea3a96','e1f7d38f19')):continue
-                    if not menu and h not in chart:continue
+                    expected_chart=camera_chart if info.get('nativeStill') else chart
+                    if menu and (h in expected_chart or h in ('d9a7ea3a96','e1f7d38f19','35fc00bfd3')):continue
+                    if not menu and h not in expected_chart:continue
                     print(active[:8], 'MENU' if menu else 'boot',h,flush=True)
                     return h,pixels
             raise AssertionError((active,h))
@@ -106,10 +109,15 @@ def check(home, runtime, executable):
         assert install(source.parent)['item']==demo
         assert demo['changed']==['1002']
         assert len(request('firmware')['items'])==3
-        assert wait('builtin')[0] in chart
+        expected_camera=camera_chart if request('state').get('nativeStill') else chart
+        assert wait('builtin')[0] in expected_camera
         request('key',b'm',204)
         h,stock=wait('builtin',True)
         assert h=='07575be14c'
+        if request('state').get('nativeStill'):
+            # Return to live view before leaving the persistent camera.
+            request('key',b'h',204)
+            wait('builtin')
         request('firmware',b'../folder',400)
         request('firmware',b'f'*64,422)
         assert request('state')['firmware']=='builtin'
@@ -165,6 +173,9 @@ def check(home, runtime, executable):
         request('key',b'm',204)
         assert wait('builtin',True)[1]==stock
         print('Custom menu, private settings and stock recovery OK',flush=True)
+        if request('state').get('nativeStill'):
+            request('key',b'h',204)
+            wait('builtin')
         # A verified import of the stock BIN has the same SD monitor.
         assert request('firmware',original['id'].encode())['state']=='starting'
         wait(original['id'])
