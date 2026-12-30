@@ -1,6 +1,6 @@
-# FP2 Studio 1.4.0 公开版
+# FP2 Studio 1.5.0 公开版
 
-本仓库的公开构建使用用户在本机导入并校验的 FP2 1.01 原厂 BIN 初始化虚拟盘。发布归档排除固件、升级实验镜像、用户存储和本机配置。旧版创建的系统盘和 SD 卡会继续使用。
+本仓库的公开构建使用用户在本机导入并校验的 FP2 1.01 原厂 BIN 初始化虚拟盘。发布归档排除固件、升级实验镜像、用户存储和本机配置。旧版系统盘会继续使用。新版单独建立 256 GiB 虚拟卡，保留旧的 64 GiB 镜像。
 
 ## 构建
 
@@ -16,14 +16,14 @@
   python3 update-build.py
   python3 update-build.py --native
 )
-python3 experiments/release3290/package.py public140 --public
-python3 experiments/studio140/archive.py .checks/fieldpack/public140 output/FP2-Studio-1.4.0-Public
+python3 experiments/release3290/package.py public150 --public
+python3 experiments/studio140/archive.py .checks/fieldpack/public150 output/FP2-Studio-1.5.0-Public
 ```
 
 构建和归档使用新的输出目录。仅发布 `--public` 的产物。测试脚本从本地读取用户提供的原厂 BIN，使用独立的临时用户目录。固件副本测试还需要相邻的 FP2-Analysis 参考目录。
 
 ```sh
-app=".checks/fieldpack/public140/FP2 Studio/FP2 Studio.app"
+app=".checks/fieldpack/public150/FP2 Studio/FP2 Studio.app"
 codesign --verify --deep --strict "$app"
 node tests/first_launch.cjs "$app"
 FP2-VM/native/.venv/bin/python -B tests/public_import.py "$app" 原厂资料/FP2_V101.BIN

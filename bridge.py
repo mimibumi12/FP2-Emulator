@@ -36,7 +36,7 @@ TYPES = {
     '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
     '.woff2': 'font/woff2', '.woff': 'font/woff', '.ico': 'image/x-icon',
     '.glb': 'model/gltf-binary', '.hdr': 'application/octet-stream',
-    '.wasm': 'application/wasm',
+    '.wasm': 'application/wasm', '.wav': 'audio/wav',
 }
 
 
@@ -58,6 +58,9 @@ def run_worker(profile=None, media_root=None):
         studio = True
         virtual_sd = True
         card_root = media_root
+        # Keep the RTC with the locked settings profile, including imported
+        # firmware copies. A temporary session has no persistent clock file.
+        rtc_file = str(profile / 'fp2-rtc.offset') if profile else ""
 
         def __init__(self, temp):
             from sd_exchange import SDExchange
@@ -207,12 +210,15 @@ class Session:
         # Lab inputs are supplied only by the local harness, never via HTTP.
         self.native_sd = native_sd
         self.camera_disk = self.camera_card = self.camera_lock = None
+        self.sd_stage = None
         self.update_bin = Path(update_bin).resolve() if update_bin else None
         self.system_disk = Path(system_disk).resolve() if system_disk else None
         self.profile = None
         self.profile_lock = None
         self.warning = None
         self.off = False
+        self.battery_present = True
+        self.sd_present = True
         self.submitted = 0
         if profile is not None:
             try:
@@ -299,7 +305,8 @@ class Session:
         with self.lock:
             self.firmware = 'builtin'
             self.warning = self.base_warning
-            self.start()
+            if not self.off:
+                self.start()
 
     def import_firmware(self, path):
         # This path comes only from the native file chooser via the parent
@@ -317,6 +324,8 @@ class Session:
         with self.lock:
             if self.firmware is None:
                 raise ValueError('请先选择原厂完整固件。')
+            if not self.battery_present:
+                raise ValueError('请先装入电池。')
             if self.closed or self.card.proc is not None:
                 raise ValueError('请先结束录像再切换固件。')
             if self.camera_disk and self.native_sd and self.worker and (not self.live or self.off):
@@ -332,7 +341,7 @@ class Session:
                 self._refresh()
                 if self.worker and (not self.live or self.off):
                     raise ValueError('请回到取景画面再加载固件副本。')
-            if self.closed or self.worker is not previous or self.card.proc is not None:
+            if not self.battery_present or self.closed or self.worker is not previous or self.card.proc is not None:
                 raise ValueError('相机状态已改变，请重新选择固件。')
             self._stop()
             self.firmware = selected
@@ -344,7 +353,7 @@ class Session:
 
     def start(self):
         with self.lock:
-            if self.closed or self.firmware is None or self.worker is not None:
+            if not self.battery_present or self.closed or self.firmware is None or self.worker is not None:
                 return
             self.error = None
             self.off = False
@@ -354,7 +363,10 @@ class Session:
                    if not k.startswith(('FP2_', 'RX_', 'QEMU_', 'DYLD_', 'PYTHON'))}
             if os.environ.get('FP2_STUDIO_BIN'):
                 env['FP2_STUDIO_BIN'] = '1'
+            if not self.sd_present:
+                env['FP2_SD_ABSENT']='1'
             if self.camera_disk:
+                env['FP2_STUDIO_256']='1'
                 # The built-in entry always refers to the camera's installed
                 # system. Explicit imports run off-disk and cannot overwrite it.
                 if not self.profile:
@@ -382,12 +394,14 @@ class Session:
                 if not self.profile or not self.system_disk:
                     self.error='请关闭正在使用合并版虚拟卡的另一个窗口。'
                     return
-                if not (self.system_disk.parent/'NativeSD.img').exists() and self.update_bin and not self.update_bin.is_file():
+                if not self._native_card().exists() and self.update_bin and not self.update_bin.is_file():
                     self.error='未找到虚拟 SD 卡的初始镜像，请检查应用是否完整。'
                     return
                 env['FP2_NATIVE_SD']='1'
             if self.update_bin:
                 env['FP2_SD_UPDATE'] = str(self.update_bin)
+            elif self.sd_stage and self.firmware=='builtin':
+                env['FP2_SD_UPDATE'] = str(Path(self.sd_stage.name)/'update.bin')
             if self.system_disk:
                 if self.profile is None:
                     self.error = '升级实验室已被占用或无法锁定。'
@@ -461,14 +475,27 @@ class Session:
         finally:
             p.stdout.close()
 
-    def control(self, action):
+    def control(self, action, contacts=None):
         with self.capture_lock, self.lock:
-            if action in ('restart','stop'):
+            if action=='battery':
+                # A switch can move without a battery. Switch-off normally
+                # pauses the VM, but loss of battery contact ends the boot.
+                present, switch_on = contacts
+                if self.battery_present and present:
+                    return self.state()
+                self.battery_present = present
+                self.off = not switch_on
+                action = 'disconnect' if not present else ('start' if switch_on else 'stop')
+            elif not self.battery_present:
+                raise CardError('请先装入电池。')
+            if action in ('restart','stop','disconnect'):
                 try:
                     self._finish_recording()
                 except (OSError,CardError):
                     self.warning='本次录像未能保存，请检查可用空间。'
-            if action == 'restart':
+            if action == 'disconnect':
+                self._stop()
+            elif action == 'restart':
                 self._stop()
                 self.start()
             elif action == 'start' and self.worker is None:
@@ -493,12 +520,107 @@ class Session:
             except (OSError,CardError):
                 self.warning='录像保存失败'
             self._stop()
+            if self.sd_stage:
+                self.sd_stage.cleanup()
+                self.sd_stage=None
             if self.camera_lock:
                 self.camera_lock.close()
                 self.camera_lock=None
             if self.profile_lock:
                 self.profile_lock.close()
                 self.profile_lock = None
+
+    def _native_card(self):
+        from media import STUDIO_SD_NAME
+        return self.system_disk.parent/(STUDIO_SD_NAME if self.camera_disk else 'NativeSD.img')
+
+    def sd_contact(self, present):
+        with self.capture_lock:
+            with self.lock:
+                self._refresh()
+                if self.closed:
+                    raise CardError('模拟器已关闭。')
+                if present==self.sd_present:
+                    return dict(sdPresent=present)
+                if self.card.proc and self.card.storage=='sd':
+                    raise CardError('请先结束录像。')
+                worker=self.worker
+                if not worker:
+                    # With no battery the next cold boot samples this contact.
+                    self.sd_present=present
+                    return dict(sdPresent=present)
+                if not self.screen:
+                    raise CardError('请等待相机启动。')
+                ack=self.screen.with_name('sd-contact.ack')
+                ack.unlink(missing_ok=True)
+                if worker.stdin.write(b'>' if present else b'<')!=1:
+                    raise CardError('SD 卡操作未送达。')
+            # Never hold the scanout lock while waiting for the EXS interrupt.
+            deadline=time.monotonic()+9
+            while time.monotonic()<deadline and worker.poll() is None:
+                try:
+                    reply=ack.read_bytes()
+                except FileNotFoundError:
+                    reply=None
+                if reply==(b'1' if present else b'0'):
+                    with self.lock:
+                        self.sd_present=present
+                        return dict(sdPresent=present)
+                if reply==b'!':
+                    break
+                time.sleep(.02)
+            raise CardError('相机未确认 SD 卡状态，请稍后重试。')
+
+    def _sd_path(self):
+        # The USB recording destination is not a card-reader connection.
+        # Never open the guest's mounted volume from the host directory UI.
+        if self.sd_present:
+            raise CardError('取出 SD 卡后查看目录')
+        if not self.closed and self.native_sd and self.system_disk:
+            return self._native_card()
+        if self.closed or not self.worker or not self.screen:
+            raise CardError('请等待相机启动。')
+        return self.screen.with_name('sd.img')
+
+    def sd_directory(self, folder):
+        import studio_sd
+        with self.capture_lock, self.lock:
+            path=self._sd_path()
+            writable=bool(self.worker and not self.off and self.live and not self.playing and
+                          self.firmware=='builtin' and (self.native_sd or not self.system_disk))
+            exports=[] if folder else self.card.state()['items']
+            return dict(entries=studio_sd.directory(path,folder),exports=exports,writable=writable,
+                        native=self.native_sd,filename=studio_sd.BASE.filename,size=studio_sd.BASE.size)
+
+    def load_sd(self, stream):
+        import studio_sd
+        with self.lock:
+            previous=self.worker
+            path=self._sd_path()
+            native=self.native_sd
+            if self.firmware!='builtin' or (not native and self.system_disk):
+                raise CardError('请切回机身固件后再写入虚拟卡。')
+        # Validate the full upload before interrupting the running camera.
+        with tempfile.TemporaryDirectory() as folder:
+            source=Path(folder)/'update.bin'
+            digest=studio_sd.receive(stream,source,native)
+            with self.capture_lock, self.lock:
+                self._refresh()
+                if (self.worker is not previous or self._sd_path()!=path or
+                        self.card.proc or self.off or not self.live or self.playing):
+                    raise CardError('请结束录像并返回取景画面后再写卡。')
+                self._stop()
+                try:
+                    if native:
+                        studio_sd.write_update(path,source,digest)
+                    else:
+                        # The development board rebuilds its disposable card at boot.
+                        if self.sd_stage is None:
+                            self.sd_stage=tempfile.TemporaryDirectory()
+                        source.replace(Path(self.sd_stage.name)/'update.bin')
+                finally:
+                    self.start()
+                return self.state()
 
     def scene_info(self):
         return dict(source=self.source, mode=self.mode, look=studio_image.MODES[self.mode],
@@ -648,16 +770,21 @@ class Session:
         deadline = time.monotonic() + .65
         while True:
             with self.lock:
+                if not self.battery_present:
+                    return dict(sdPresent=self.sd_present,state='setup' if self.firmware is None else 'stopped',frame=0,
+                                firmware=self.firmware,firmwareVersion=self.firmware_version,
+                                batteryPresent=False,switchOn=not self.off), None
                 if self.firmware is None:
-                    return dict(state='setup', frame=0, firmware=None, warning=self.warning), None
+                    return dict(sdPresent=self.sd_present,state='setup', frame=0, firmware=None, warning=self.warning), None
                 self._refresh()
                 if self.error:
-                    return dict(state='error',frame=0,error=self.error,firmware=self.firmware,
+                    return dict(sdPresent=self.sd_present,state='error',frame=0,error=self.error,firmware=self.firmware,
                                 firmwareVersion=self.firmware_version), None
                 if self.worker is None or self.off:
-                    return dict(state='stopped',frame=0,firmware=self.firmware,firmwareVersion=self.firmware_version), None
+                    return dict(sdPresent=self.sd_present,state='stopped',frame=0,firmware=self.firmware,firmwareVersion=self.firmware_version), None
                 info = {'state':'starting','frame':0} if self.pixels is None else {
                     'state':'running','frame':self.serial}
+                info['sdPresent']=self.sd_present
                 info['scanner']=bool(self.screen and self.screen.with_name('qr.active').is_file())
                 info['firmware']=self.firmware
                 info['firmwareVersion']=self.firmware_version
@@ -718,6 +845,8 @@ class Session:
                     raise CardError('请先返回取景画面。')
                 if self.usb:
                     raise CardError('未模拟 USB 存储，请在 SYSTEM → 记录存储中选择 SD 卡或内部存储。')
+                if self.card.storage=='sd' and not self.sd_present:
+                    raise CardError('请先插入 SD 卡。')
                 screen,storage=self.screen,self.card.storage
                 source,original=self.source,self.original
                 profile=studio_image.profile(screen)
@@ -853,7 +982,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.headers.get('Sec-Fetch-Site', 'none') in ('none', 'same-origin'))
 
     def serve_media(self, name):
-        path=self.server.session.card.file(name)
+        session=self.server.session
+        with session.capture_lock, session.lock:
+            if session.sd_present and not name.startswith('Internal/'):
+                return self.reply(409,{'error':'取出 SD 卡后查看目录'})
+            path=session.card.file(name)
         if not path:
             return self.reply(404)
         with path.open('rb') as f:
@@ -892,6 +1025,37 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return self.reply(403)
+        if self.path=='/api/sd-contact':
+            if (self.headers.get_content_type()!='text/plain' or self.headers.get('Transfer-Encoding')
+                    or self.headers.get_all('Content-Length',[])!=['1']
+                    or (bit:=self.rfile.read(1)) not in (b'0',b'1')):
+                return self.reply(400,{'error':'SD 卡状态无效。'})
+            try:
+                return self.reply(200,self.server.session.sd_contact(bit==b'1'))
+            except CardError as error:
+                return self.reply(409,{'error':str(error)})
+            except OSError:
+                return self.reply(503,{'error':'无法切换虚拟 SD 卡。'})
+        if self.path == '/api/battery':
+            if (self.headers.get_content_type()!='text/plain' or self.headers.get('Transfer-Encoding')
+                    or self.headers.get_all('Content-Length',[])!=['2']
+                    or (bits:=self.rfile.read(2)) not in (b'00',b'01',b'10',b'11')):
+                return self.reply(400,{'error':'电池状态无效。'})
+            contacts = (bits[:1]==b'1',bits[1:]==b'1')
+            return self.reply(200,self.server.session.control('battery',contacts))
+        if self.path == '/api/sd':
+            from firmware_bin import BASE
+            if (self.headers.get_content_type()!='application/octet-stream' or
+                    self.headers.get('Transfer-Encoding') or
+                    self.headers.get_all('Content-Length',[])!=[str(BASE.size)]):
+                return self.reply(413,{'error':'请选择完整的 FP2 升级包。'})
+            try:
+                result=self.server.session.load_sd(self.rfile)
+            except (ValueError,CardError) as exc:
+                return self.reply(409,{'error':str(exc)})
+            except Exception:
+                return self.reply(503,{'error':'写卡失败，请检查虚拟卡、磁盘空间和 APFS 支持。'})
+            return self.reply(200,result)
         if self.path == '/api/firmware':
             sizes = self.headers.get_all('Content-Length', [])
             if (self.headers.get_content_type() != 'text/plain' or self.headers.get('Transfer-Encoding')
@@ -969,7 +1133,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get_content_type() != 'text/plain':
                 return self.reply(415)
             return self.reply(self.server.session.key(self.rfile.read(int(lengths[0]))))
-        self.reply(200, self.server.session.control(path.split('/')[-1]))
+        try:
+            self.reply(200, self.server.session.control(path.split('/')[-1]))
+        except CardError as exc:
+            self.reply(409,{'error':str(exc)})
 
     def do_GET(self):
         if not self.allowed():
@@ -980,10 +1147,32 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, self.server.session.firmware_list())
             except (ValueError,OSError):
                 return self.reply(503,{'error':'无法读取固件列表。'})
+        if path=='/api/sd/photo':
+            import studio_sd
+            session=self.server.session
+            try:
+                with session.capture_lock, session.lock:
+                    data=studio_sd.photo(session._sd_path(),unquote(self.path.partition('?file=')[2]))
+            except CardError as exc:
+                return self.reply(409,{'error':str(exc)})
+            except Exception:
+                data=None
+            return self.reply(200,data,'image/jpeg') if data else self.reply(404)
+        if path=='/api/sd':
+            folder=unquote(self.path.partition('?dir=')[2])
+            try:
+                result=self.server.session.sd_directory(folder)
+            except (ValueError,CardError) as exc:
+                return self.reply(409,{'error':str(exc)})
+            except Exception:
+                return self.reply(503,{'error':'暂时无法读取虚拟卡，请稍后重试。'})
+            return self.reply(200,result)
         if path=='/api/card':
             session=self.server.session
-            with session.lock:
+            with session.capture_lock, session.lock:
                 info=dict(session.card.state(),persistent=session.profile is not None,usb=session.usb)
+                if session.sd_present and info['storage']=='sd':
+                    info['items']=[]
             return self.reply(200,info)
         if path.startswith('/api/media/'):
             return self.serve_media(unquote(path[len('/api/media/'):]))

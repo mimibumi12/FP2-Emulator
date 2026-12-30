@@ -1,3 +1,4 @@
+import {t,english} from './language.js'
 import * as T from './vendor/three.module.min.js'
 
 const $=s=>document.querySelector(s)
@@ -9,10 +10,31 @@ async function request(path,body){
  if(!r.ok)throw Error(json.error||'无法访问虚拟存储')
  return json
 }
-export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready}){
+export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty,view,ready}){
  const recording=$('#recording'),panel=$('#review'),transport=$('.transport'),scrub=$('#scrub')
  const picker=$('#qrFile'),read=$('#readImage')
- let medium="SD 卡",sdExchange=null
+ let medium='SD 卡',look='',storage='',cardAvailable=false
+ function cardAccess(available){
+  if(cardAvailable===available)return
+  cardAvailable=available
+  $('#card').disabled=!available
+  labels()
+  if(!available){
+   if(library.open)library.close()
+   if(show)exit()
+   ++browseId
+   rootInfo=null;drop.disabled=true;entries.replaceChildren()
+  }
+ }
+ function labels(){
+  if(look)$('#sceneLook').textContent=t('模拟色彩')+' · '+t(look)
+  if(cardAvailable)$('#card').title=t('SD 卡目录')
+  else $('#card').removeAttribute('title')
+  if(show&&items[position])fileInfo(items[position])
+  prompt()
+ }
+ window.addEventListener('studio-language',labels)
+ $('#card').removeAttribute('title')
  let items=[],position=0,video=null,texture=null,material=null,show=false,busy=false
  let recordingStart=0,timer=0,generation=0,displayTicket=0,selection=null,scan=false,uploading=false
  function setRecording(active,elapsed=0){
@@ -30,6 +52,7 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
   if(video){
    video.pause();video.removeAttribute('src');video.load();video=null
   }
+  lcd.scale.set(1,1,1)
   lcd.material=screenMat
   texture?.dispose();material?.dispose()
   texture=material=null
@@ -53,7 +76,7 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
    if(ticket!==generation)return
    setRecording(result.recording)
    if(result.item){
-    toast('已保存到'+medium+'  ·  '+result.item.name,1800)
+    toast(t('已保存到')+(english?' ':'')+t(medium)+'  ·  '+result.item.name,1800)
    }
   }catch(e){
    if(ticket===generation){
@@ -75,14 +98,17 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
   if(video.paused)video.play().catch(()=>toast('无法播放此录像'))
   else video.pause()
  }
+ function fileInfo(file){
+  $('.fileinfo small').textContent=t(file.photo?'SD 卡':'本机导出')+' · '+(position+1)+' / '+items.length
+ }
  async function display(index){
   dispose()
   const ticket=displayTicket
   position=(index+items.length)%items.length
   const file=items[position]
-  const url='/api/media/'+file.id
+  const url=file.photo?'/api/sd/photo?file='+encodeURIComponent(file.photo):'/api/media/'+file.id
   $('.fileinfo strong').textContent=file.name
-  $('.fileinfo small').textContent='本机预览 · '+medium+' · '+(items.length-position)+' / '+items.length
+  fileInfo(file)
   $('#prevFile').disabled=$('#nextFile').disabled=items.length<2
   transport.hidden=!file.video
   try{
@@ -94,8 +120,6 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
     v.onerror=()=>{if(video===v)toast('无法播放此录像')}
     v.src=url
     t=new T.VideoTexture(v)
-    // The panel is 3:2. Letterbox the recorded 16:9 sensor area.
-    t.repeat.set(1,16/9/1.5);t.offset.y=(1-t.repeat.y)/2
     renderMovie(v)
     const update=()=>{if(v!==video)return;if(!v.paused)dirty();requestAnimationFrame(update)}
     update()
@@ -103,6 +127,11 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
     t=await new T.TextureLoader().loadAsync(url)
    }
    if(!show||ticket!==displayTicket){t.dispose();return}
+   // Fit the preview inside the glass without changing the guest LCD.
+   const {width,height}=lcd.geometry.parameters
+   const aspect=file.video?16/9:t.image.width/t.image.height
+   const ratio=aspect/(width/height)
+   lcd.scale.set(Math.min(1,ratio),Math.min(1,1/ratio),1)
    t.colorSpace=T.SRGBColorSpace
    texture=t
    material=new T.MeshBasicMaterial({map:t,toneMapped:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2})
@@ -112,22 +141,16 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
    if(ticket===displayTicket){exit();toast('无法打开这份影像')}
   }
  }
- async function playback(){
-  if(show){exit();return}
-  if(!ready()||busy)return
-  if(recordingStart)return toast('请先结束录像')
+ function playback(files,file){
+  if(!ready())return toast('请先打开电源')
+  if(busy||recordingStart)return
+  library.close()
   if(scan)return toast('请先退出读取设置')
-  const ticket=generation
-  try{
-   const data=await request('card')
-   if(!ready()||ticket!==generation)return
-   items=data.items
-   if(!items.length)return toast(medium+'中暂无影像',1400)
-   show=true;view()
-   document.body.classList.add('reviewing')
-   panel.hidden=false
-   display(0)
-  }catch(e){toast(e.message)}
+  items=files
+  show=true;view()
+  document.body.classList.add('reviewing')
+  panel.hidden=false
+  display(files.indexOf(file))
  }
  function navigate(n){
   if(['LEFT','UP','RIGHT','DOWN'].includes(n)){
@@ -137,7 +160,7 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
   return true
  }
  const scene=$('#scenePanel'),library=$('#storagePanel'),file=$('#sceneFile')
- const note=$('#sceneNote'),hint=note.textContent
+ const note=$('#sceneNote'),hint='PNG、JPEG、HEIC，最多 32 MB。图片只在本次会话使用。'
  const audioTest=$('#audioTest')
  audioTest.onchange=async()=>{
   audioTest.disabled=true
@@ -146,13 +169,13 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
    audioTest.checked=info.audioTest
   }catch(e){
    audioTest.checked=!audioTest.checked
-   note.textContent=e.message
+   note.textContent=t(e.message)
   }finally{audioTest.disabled=false}
  }
  for(const dialog of [scene,library]){
   dialog.querySelector('.title button').onclick=()=>dialog.close()
   dialog.onclick=e=>{
-   if(e.target!==dialog)return
+   if(e.target!==dialog||dialog.inert)return
    const r=dialog.getBoundingClientRect()
    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close()
   }
@@ -161,14 +184,11 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
   $('#freshPlayback').hidden=!(info.newPhotos&&info.playback&&info.state==='running')
   if(!info.source)return
   if(!audioTest.disabled)audioTest.checked=!!info.audioTest
-  if(sdExchange!==info.sdExchange){
-   sdExchange=info.sdExchange
-   $('#sdHint').textContent=info.nativeStill?'照片由机身写入所选存储。':sdExchange?'按播放键自动更新 SD 卡。':'当前固件需重启载入 SD 卡新文件。'
-  }
   medium=info.storage==='internal'?'内置存储':'SD 卡'
-  $('#card span').textContent=info.storage==='usb'?'USB':info.storage==='internal'?'内置':'SD'
-  $('#card').title=info.storage==='usb'?'未模拟 USB 存储设备':'虚拟存储 · '+medium
-  $('#sceneLook').textContent='模拟色彩 · '+info.look
+  const target=info.storage==='usb'?'USB':medium
+  if(look!==info.look||storage!==target){
+   look=info.look;storage=target;labels()
+  }
   for(const el of scene.querySelectorAll('[data-source]'))
    el.setAttribute('aria-pressed',el.dataset.source===info.source)
  }
@@ -181,20 +201,20 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
  }
  $('#sceneInput').onclick=()=>{
   if(!openPanel(scene))return
-  note.textContent=hint
+  note.textContent=t(hint)
  }
  async function choose(source,data=''){
   if(busy)return
-  if(data.size>32*1024*1024){note.textContent='图片需在 32 MB 以内';return}
+  if(data.size>32*1024*1024){note.textContent=t('图片需在 32 MB 以内');return}
   busy=true
-  note.textContent='正在处理画面…'
+  note.textContent=t('正在处理画面…')
   scene.querySelector('.sourceList').inert=true
   try{
    const info=await request('scene/'+source,data)
    update(info)
    scene.close()
    if(!info.live)toast('返回取景后可查看画面')
-  }catch(e){note.textContent=e.message}
+  }catch(e){note.textContent=t(e.message)}
   finally{busy=false;scene.querySelector('.sourceList').inert=false}
  }
  for(const el of scene.querySelectorAll('[data-source]')){
@@ -205,24 +225,127 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
   file.value=''
   if(image)choose('image',image)
  }
- $('#card').onclick=async()=>{
-  if(!openPanel(library))return
-  const preview=$('#previewFiles'),folder=$('#storageFolder')
-  folder.hidden=!desktop
-  preview.disabled=folder.disabled=true
-  $('#librarySummary').textContent='正在读取…'
-  try{
-   const data=await request('card')
-   const internal=data.storage==='internal'
-   $('#librarySummary').textContent=(data.usb?'未模拟 USB 存储设备。当前浏览':'')+(internal?'内部存储':'SD 卡')+' · '+data.items.length+' 份影像'
-   preview.disabled=!data.items.length
-   folder.disabled=!data.persistent
-   folder.onclick=()=>desktop.postMessage(internal?'internal':'card')
-  }catch(e){$('#librarySummary').textContent=e.message}
+ const drop=$('#sdDrop'),confirm=$('#sdConfirmation'),message=$('#sdMessage'),sdFile=$('#sdFile')
+ const entries=$('#sdEntries'),up=$('#sdUp')
+ let location=[],rootInfo=null,candidate=null,browseId=0
+ function sdMessage(text=''){
+  message.hidden=!text
+  message.textContent=t(text)
  }
- $('#previewFiles').onclick=()=>{library.close();playback()}
+ function clearCandidate(){
+  candidate=null
+  confirm.hidden=true
+  drop.hidden=false
+  sdMessage()
+ }
+ function icon(kind){
+  const el=document.createElement('i')
+  el.dataset.ico=kind
+  drawIcon(el)
+  return el
+ }
+ function renderDirectory(path,rows){
+  location=path
+  $('#sdPath span').textContent=path.join(' / ')||t('根目录')
+  up.disabled=!path.length
+  entries.replaceChildren()
+  const files=rows.filter(item=>item.id||item.photo)
+  for(const item of rows){
+   const preview=!!(item.id||item.photo)
+   const row=document.createElement(item.folder||preview?'button':'div')
+   const name=document.createElement('span')
+   name.textContent=item.name
+   name.title=item.name
+   const detail=document.createElement('small')
+   if(item.folder){
+    row.append(icon('folder'),name)
+    row.onclick=()=>item.exports?renderDirectory([item.name],item.exports):browse([...path,item.name])
+    detail.append(icon('next'))
+   }else{
+    const size=item.size
+    if(size!=null)detail.textContent=size>=1048576?(size/1048576).toFixed(1)+' MiB':Math.ceil(size/1024)+' KiB'
+    if(item.version)detail.textContent=item.version+' · '+detail.textContent
+    row.append(icon(item.video?'start':item.name.toUpperCase()===rootInfo.filename?'chip':'picture'),name)
+    if(preview)row.onclick=()=>playback(files,item)
+   }
+   row.append(detail)
+   entries.append(row)
+  }
+  if(!rows.length)entries.textContent=t('空目录')
+ }
+ async function browse(path){
+  const id=++browseId
+  up.disabled=true
+  entries.textContent=t('正在读取…')
+  try{
+   const info=await request('sd?dir='+encodeURIComponent(path.join('/')))
+   if(id!==browseId)return
+   if(!path.length){
+    rootInfo=info
+    drop.disabled=!info.writable
+    drop.querySelector('small').textContent=t(info.native?'FP2 1.01 BIN 或 3290 .fp2sim':'FP2 1.01 BIN · 临时卡')
+    if(!info.writable)sdMessage(!ready()?'关机后只能浏览。开机并返回取景画面后可写卡。':
+     info.native?'请返回取景画面后再写卡。':'请切回机身固件后再写卡。')
+    if(info.exports.length)info.entries.push({folder:true,name:t('本机导出'),exports:info.exports})
+   }
+   renderDirectory(path,info.entries)
+  }catch(e){
+   if(id===browseId){entries.textContent=t(e.message);location=path;up.disabled=!path.length}
+  }
+ }
+ up.onclick=()=>browse(location.slice(0,-1))
+ function stage(files){
+  if(library.inert||!rootInfo?.writable)return
+  clearCandidate()
+  const input=files[0]
+  if(files.length!==1||!(rootInfo.native?/\.(bin|fp2sim)$/i:/\.bin$/i).test(input.name)||input.size!==rootInfo.size)
+   return sdMessage('请一次拖入一个受支持的完整 FP2 升级包。')
+  candidate=input
+  drop.hidden=true
+  confirm.hidden=false
+  confirm.querySelector('strong').textContent=input.name
+  const replace=rootInfo.entries.some(e=>e.name.toUpperCase()===rootInfo.filename)
+  confirm.querySelector('small').textContent=english?
+   (replace?'Replace ':'Write ')+rootInfo.filename+' in the root folder and restart the simulator? Confirm the update in the camera menu.':
+   '将'+(replace?'替换':'写入')+'根目录的 '+rootInfo.filename+' 并重启模拟器。升级需在机身菜单确认。'
+ }
+ drop.onclick=()=>sdFile.click()
+ sdFile.onchange=()=>{stage(sdFile.files);sdFile.value=''}
+ library.ondragover=e=>{
+  e.preventDefault()
+  const accept=rootInfo?.writable&&!library.inert
+  e.dataTransfer.dropEffect=accept?'copy':'none'
+  library.classList.toggle('dragging',!!accept)
+ }
+ library.ondragleave=e=>{if(!library.contains(e.relatedTarget))library.classList.remove('dragging')}
+ library.ondrop=e=>{
+  e.preventDefault()
+  library.classList.remove('dragging')
+  stage(e.dataTransfer.files)
+ }
+ library.oncancel=e=>{if(library.inert)e.preventDefault()}
+ library.onclose=()=>{++browseId;clearCandidate();entries.replaceChildren();rootInfo=null;library.classList.remove('dragging')}
+ $('#cancelSD').onclick=clearCandidate
+ $('#writeSD').onclick=async()=>{
+  if(!candidate||library.inert)return
+  library.inert=true
+  sdMessage('正在校验固件并写入虚拟卡…')
+  try{
+   await writeCard(candidate)
+   library.close()
+   toast('已写入虚拟 SD 卡，正在重启模拟器',3000)
+  }catch(e){sdMessage(e.message)}
+  finally{library.inert=false}
+ }
+ $('#card').onclick=()=>{
+  if(!cardAvailable||busy||recordingStart)return
+  exit()
+  library.showModal()
+  rootInfo=null;drop.disabled=true;clearCandidate()
+  drop.querySelector('small').textContent=''
+  browse([])
+ }
  $('#freshPlayback').onclick=reload
- $('#remount').onclick=()=>{library.close();reload()}
  $('#prevFile').onclick=()=>navigate('LEFT')
  $('#nextFile').onclick=()=>navigate('RIGHT')
  $('#endReview').onclick=exit
@@ -231,7 +354,7 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
  function prompt(){
   read.classList.toggle('waiting',!!selection)
   read.classList.toggle('scan',scan||!!selection||uploading)
-  read.querySelector('span').textContent=uploading?'识别中…':selection?'已选图片':'选择图片'
+  read.querySelector('span').textContent=t(uploading?'识别中…':selection?'已选图片':'选择图片')
  }
  async function sendImage(){
   if(!scan||uploading||!selection)return
@@ -267,5 +390,5 @@ export function createMedia({desktop,toast,reload,lcd,screenMat,dirty,view,ready
  }
  // WebKit may restore its content process while the encoder is still active.
  request('card').then(info=>{if(!generation&&info.recording)setRecording(true,info.elapsed)}).catch(()=>{})
- return {capture,reset,exit,update,navigate,scanner,busy:()=>busy||uploading,scanning:()=>scan,reviewing:()=>show,recording:()=>!!recordingStart}
+ return {capture,reset,exit,update,cardAccess,navigate,scanner,busy:()=>busy||uploading,scanning:()=>scan,reviewing:()=>show,recording:()=>!!recordingStart}
 }

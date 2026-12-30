@@ -129,6 +129,9 @@ def limit():
     # Persistent eMMC writes may target the private area near the end of
     # the sparse 64 GiB lab file. Keep the normal diagnostic limit elsewhere.
     maximum=((64<<30)+(8<<20)) if os.getenv('FP2_SYSTEM_DISK') else (32<<20)
+    if os.getenv('FP2_NATIVE_SD') and os.getenv('FP2_STUDIO_256')=='1':
+        from media import STUDIO_SD_SIZE
+        maximum=STUDIO_SD_SIZE
     resource.setrlimit(resource.RLIMIT_FSIZE,(maximum,maximum))
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 
@@ -219,6 +222,8 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
         if studio:
             studio_initrd(segments, use_cache=not system)
         env['FP2_LIVE']='1'
+        if studio and hasattr(live,'rtc_file'):
+            env['FP2_RTC_FILE']=live.rtc_file
         if not studio:env['FP2_KEY_TRACE']='1'
         env.pop('FP2_KEYS',None)
         env.pop('FP2_AFTER_LINUX',None)
@@ -323,7 +328,15 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
                           '-device','usb-storage,drive=ssd,removable=off']
                 env['FP2_CARD']='1'
                 policy='cache=writeback' if native_sd else 'snapshot=on'
+                if os.getenv('FP2_STUDIO_256')=='1':
+                    # Decimal MB/s, 2.8 times the 280/100 reference ratings.
+                    policy+=',throttling.bps-read=784000000,throttling.bps-write=280000000'
                 cmd+=['-drive','if=none,id=sdcard,file=sd.img,format=raw,'+policy]
+                if os.getenv('FP2_SD_ABSENT')=='1':
+                    # Realize the removable SD backend, then eject before
+                    # the first guest instruction. An empty drive at realize
+                    # would skip installation of the SD card-change handler.
+                    cmd+=['-S']
             if 'MMC' not in flags:
                 cmd+=['-device','emmc,drive=internal']
         if 'UART' in flags and not os.getenv("FP2_FAULT_LOG"):
@@ -353,6 +366,9 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
                               cmd,cwd=temp,env=env,stdin=subprocess.PIPE,stdout=monitor,
                               stderr=subprocess.STDOUT,preexec_fn=limit) as proc:
             try:
+                if getattr(live,'virtual_sd',False) and os.getenv('FP2_SD_ABSENT')=='1':
+                    proc.stdin.write(b'eject sdcard\ncont\n')
+                    proc.stdin.flush()
                 if viewer is None:
                     proc.wait(timeout=duration)
                 else:

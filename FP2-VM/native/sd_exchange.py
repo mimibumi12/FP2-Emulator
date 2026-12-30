@@ -19,6 +19,9 @@ class SDExchange:
         self.phase=None
         self.keys=b''
         self.dirty=False
+        self.present=os.getenv('FP2_SD_ABSENT')!='1'
+        self.contact=None
+        self.native=os.getenv('FP2_NATIVE_SD')=='1'
 
     def sync(self):
         try:
@@ -32,13 +35,17 @@ class SDExchange:
 
     @property
     def pending(self):
-        return bool(self.keys)
+        return bool(self.keys) or self.contact is not None
 
     def queue(self,data):
         # A private host marker, excluded from the key count and ACKs.
         if b'@' in data:
             self.dirty=True
-        self.keys+=data.replace(b'@',b'')
+        for byte in data:
+            if byte in b'<>':
+                self.contact=byte==ord('>')
+                self.contact_deadline=time.monotonic()+8
+        self.keys+=data.translate(None,b'@<>')
 
     def take(self,count):
         data,self.keys=self.keys[:count],self.keys[count:]
@@ -57,7 +64,39 @@ class SDExchange:
         self.phase=phase
         self.deadline=time.monotonic()+12
 
+    def contact_poll(self,arm):
+        # A physical contact is separate from the disposable-card refresh
+        # used on PLAY. Only SDMONIT acknowledges a successful transition.
+        target=self.contact
+        try:
+            state=(self.temp/'sd.state').read_bytes()
+        except FileNotFoundError:
+            state=None
+        if self.phase!='contact':
+            if state==(b'\x01' if target else b'\x03'):
+                if target:
+                    change=b'change sdcard sd.img raw\n'
+                    if not self.native:
+                        (self.temp/'sd-cow.img').unlink(missing_ok=True)
+                        change+=b'snapshot_blkdev sdcard sd-cow.img qcow2\n'
+                    self.command(arm,change,'contact')
+                else:
+                    self.sd.sync()
+                    self.command(arm,b'eject sdcard\n','contact')
+        elif state==(b'\x03' if target else b'\x01'):
+            self.present=target
+            os.environ['FP2_SD_ABSENT']='0' if target else '1'
+            self.phase=self.contact=None
+            (self.temp/'sd-contact.ack').write_bytes(b'1' if target else b'0')
+            return
+        if time.monotonic()>self.contact_deadline:
+            self.phase=self.contact=None
+            (self.temp/'sd-contact.ack').write_bytes(b'!')
+
     def poll(self,arm,settled):
+        if self.contact is not None and self.phase in (None,'contact','play'):
+            self.contact_poll(arm)
+            return b''
         if not self.keys:
             return b''
         try:
@@ -68,7 +107,7 @@ class SDExchange:
                     return b''
                 self.phase=None
             if not self.phase:
-                if not self.dirty or b'p' not in self.keys:
+                if not self.present or not self.dirty or b'p' not in self.keys:
                     return self.take(len(self.keys))
                 if not self.keys.startswith(b'p'):
                     return self.take(self.keys.index(b'p'))

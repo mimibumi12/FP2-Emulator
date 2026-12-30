@@ -9,6 +9,12 @@ from pathlib import Path
 
 SECTOR=512
 START=2048
+STUDIO_SD_SIZE=256<<30
+STUDIO_SD_NAME='NativeSD256.img'
+
+def sd_size():
+    return STUDIO_SD_SIZE if os.getenv('FP2_STUDIO_256')=='1' else 64<<30
+
 # The camera itself first accessed the last 0x2a0000 sectors for private data.
 END=0x7d60000
 
@@ -42,7 +48,7 @@ def make_image(directory,program=None,*,filename="internal.img",end=END):
     from FATtools import disk, mkfat, Volume
     target=Path(directory)/filename
     with target.open('xb') as fp:
-        fp.truncate(64*1024**3)
+        fp.truncate(max(64<<30, end*SECTOR))
         fp.seek(446)
         fp.write(struct.pack('<B3sB3sII',0,b'\x20\x21\x00',7,b'\xfe\xff\xff',START,end-START))
         fp.seek(510)
@@ -88,7 +94,7 @@ def make_card(directory, card_root, *, internal_root=None, update_bin=None):
     """Seed the two disposable guest volumes before QEMU opens either one.
     Only the exFAT partition is writable here, leaving private eMMC data intact.
     """
-    target=make_image(directory,filename='sd.img',end=0x8000000)
+    target=make_image(directory,filename='sd.img',end=sd_size()//SECTOR)
     if card_root:
         _populate(target,card_root)
     if update_bin is not None:

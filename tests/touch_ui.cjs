@@ -25,8 +25,9 @@ async function test(){
   await page.route('**/app.js',async route=>{
    const response=await route.fetch()
    await route.fulfill({response,body:await response.text()+`
+    window.angle=()=>T.MathUtils.radToDeg(tilt)
     window.ready=()=>loaded&&!dirty&&state==='running'&&lcd.material===screenMat&&lcd.visible&&
-     Math.abs(yaw-ty)<.0001&&Math.abs(pitch-tp)<.0001&&Math.abs(focus-Number(pose==='lcd'))<.0001
+     Math.abs(yaw-ty)<.0001&&Math.abs(pitch-tp)<.0001&&(pose!=='lcd'||camera===backCamera)
     window.project=(x,y)=>{
      const pt=lcd.localToWorld(V((x/1024-.5)*.0668,(.5-y/682)*.04449,0)).project(camera)
      return [(1+pt.x)*width/2,(1-pt.y)*height/2]
@@ -67,7 +68,7 @@ async function test(){
   await mouse.move(...await at(430,218),{steps:10})
   await box(430,218)
   await mouse.up()
-  assert.equal(await page.inputValue('#tilt'),'0')
+  assert.equal(await page.evaluate(()=>angle()),0)
   // Dragging the bezel must tilt the LCD without delivering another contact.
   const edge=await at(510,734)
   await mouse.move(...edge)
@@ -75,7 +76,7 @@ async function test(){
   await mouse.move(edge[0],edge[1]-108,{steps:5})
   await mouse.up()
   await ready()
-  assert.ok(+await page.inputValue('#tilt')>10)
+  assert.ok(await page.evaluate(()=>angle())>10)
   assert.equal(samples.filter(([x])=>x===65535).length,2)
   await mouse.click(...await at(620,180))
   await box(620,180)

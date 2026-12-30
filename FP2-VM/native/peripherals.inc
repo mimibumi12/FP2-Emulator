@@ -373,9 +373,17 @@ static void bank_event(FP2Bank *bank, hwaddr offset, unsigned size, bool write, 
     }
 }
 #include "touch.inc"
+#include "rtc.inc"
 static uint64_t fp_bank_read(void *opaque,hwaddr offset,unsigned size)
 {
     FP2Bank *bank=opaque;
+    if (bank->base==0xe005400 && size==4 && fp_rtc.remaining) {
+        if (offset==4) return 0x20;
+        if (offset==0xc) {
+            fp_rtc.remaining--;
+            return fp_rtc.rx[fp_rtc.index++];
+        }
+    }
     if (bank->base==0xe005000 && size==4 && touch_panel.remaining) {
         if (offset==4) return 0x20; // RX data valid
         if (offset==0xc) return touch_panel.fifo[5-touch_panel.remaining--];
@@ -483,7 +491,9 @@ static void update_i2c(FP2Bank *bus)
 static void i2c_complete(void *opaque)
 {
     FP2Bank *bus=opaque;
-    uint32_t event=bus->base==0xe005000 && touch_transfer(bus->bytes) ? 1 : 4;
+    bool acknowledged=(bus->base==0xe005000 && touch_transfer(bus->bytes)) ||
+                      (bus->base==0xe005400 && rtc_transfer(bus->bytes));
+    uint32_t event=acknowledged ? 1 : 4;
     stl_le_p(bus->bytes+0x10,ldl_le_p(bus->bytes+0x10)|event);
     update_i2c(bus);
 }
@@ -491,6 +501,15 @@ static void i2c_write(FP2Bank *bus,hwaddr off,unsigned size,uint64_t value)
 {
     uint8_t *base=bus->bytes;
     uint32_t mask=ldl_le_p(base+0x20);
+    if (bus->base==0xe005400) {
+        if (off==0 && (value&0x40)) {
+            fp_rtc.written=fp_rtc.remaining=0;
+            fp_rtc.overflow=false;
+        } else if (off==0xc) {
+            if (fp_rtc.written<sizeof(fp_rtc.tx)) fp_rtc.tx[fp_rtc.written++]=value;
+            else fp_rtc.overflow=true;
+        }
+    }
     switch (off) {
     case 0:
         if (bus->base==0xe005000 && (value&0x40)) touch_panel.remaining=0;

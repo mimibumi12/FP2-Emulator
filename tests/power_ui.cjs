@@ -20,7 +20,10 @@ async function test(){
  try{
   const port=(await once(p.stdout,'data'))[0].toString().match(/FP2_PORT=(\d+)/)[1]
   const page=await browser.newPage({viewport:{width:1220,height:790}})
-  const errors=[]
+  const errors=[],writes=[]
+  page.on('request',r=>{
+   if(r.method()==='POST')writes.push([new URL(r.url()).pathname,r.postData()])
+  })
   page.on('pageerror',e=>errors.push(e.message))
   page.on('console',m=>{if(m.type()==='error')errors.push(m.text())})
   page.setDefaultTimeout(15000)
@@ -29,6 +32,12 @@ async function test(){
    const js=await response.text()
    await route.fulfill({response,body:js+`
     const original=renderer.render.bind(renderer)
+    window.controlPoint=name=>{
+     const part=pieces.get(name)
+     const view=part.normal.y?topCamera:camera
+     const pt=part.joint.getWorldPosition(V()).project(view)
+     return [(1+pt.x)*width/2,(1-pt.y)*height/2]
+    }
     window.shown=[]
     window.isMenu=async()=>lcd.material===screenMat&&Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",feed.image.data)).slice(0,5),v=>v.toString(16).padStart(2,"0")).join("")==="07575be14c"
     renderer.render=(...args)=>{
@@ -64,15 +73,25 @@ async function test(){
   const tiles=await page.evaluate(()=>shown.filter(e=>e.id>0))
   console.log('shutdown frames',tiles.map(e=>e.id).join(','),'duration ms',tiles.at(-1).at-tiles[0].at)
   assert(tiles.length>=15 && tiles.every((e,i)=>!i||e.id>tiles[i-1].id))
+  const tap=async name=>page.mouse.click(...await page.evaluate(n=>controlPoint(n),name),{delay:100})
+  for(const name of ['MENU','PLAY','SHUTTER','REC','MODE_SWITCH'])await tap(name)
+  assert.deepEqual(writes.map(([path])=>path),['/api/stop'])
+  assert.equal(await page.textContent('#toast'),'')
   await toggle()
   await wait(0)
   await wait(-1)
+  await page.waitForTimeout(600)
+  assert.deepEqual(writes.map(([path])=>path),['/api/stop','/api/start','/api/key'])
+  assert.equal(writes.at(-1)[1],'X')
+  await tap('MODE_SWITCH')
+  await page.waitForTimeout(900)
+  assert.equal(writes.at(-1)[1],'Y')
   await toggle()
   await page.waitForFunction(()=>shown.at(-1).id>=2)
   await toggle()
   await wait(0)
   await page.waitForSelector('body[data-state=running]')
-  await page.click('[data-key=MENU]')
+  await tap('MENU')
   await wait(-1)
   await page.waitForFunction(()=>isMenu(),null,{timeout:2000})
   await page.waitForTimeout(1500)

@@ -37,7 +37,7 @@ cp(original/'Resources/Studio.icns',R/'Studio.icns')
 info=plistlib.loads((original/'Info.plist').read_bytes())
 info.update(LSMinimumSystemVersion='15.0',CFBundleIdentifier='local.fp2.studio.preview')
 if studio:
- info.update(CFBundleShortVersionString='1.4.0',CFBundleVersion='5')
+ info.update(CFBundleShortVersionString='1.5.0',CFBundleVersion='6')
 if merged:
  info.update(CFBundleIdentifier='local.fp2.studio.native3290',CFBundleName='FP2 9x8')
 (C/'Info.plist').write_bytes(plistlib.dumps(info))
@@ -69,6 +69,7 @@ elif merged:
 else:
  cp(root/'launcher.py',T/'launcher.py')
 cp(root/'studio_image.py',T/'studio_image.py')
+cp(root/'studio_sd.py',T/'studio_sd.py')
 change(root/'bridge.py',T/'bridge.py',[("NATIVE / '.venv/bin/python'","sys.executable")])
 change(root/'qr_image.py',T/'qr_image.py',[("Path(__file__).resolve().parent/'FP2-VM/native/.build/qr-image'","Path(__file__).resolve().parents[2]/'MacOS/qr-image'")])
 change(root/'studio_card.py',T/'studio_card.py',[

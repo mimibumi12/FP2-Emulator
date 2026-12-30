@@ -10,6 +10,8 @@ header,footer{position:absolute;inset:0 3.2% auto;display:flex;align-items:cente
 header>*,footer>*{pointer-events:auto}
 .desktop header{padding-top:15px}.desktop .brand{margin-left:4px}
 .brand{font:760 22px/1 "Helvetica Neue",Arial,sans-serif;letter-spacing:-1px;display:flex;align-items:center;gap:10px}
+.brand{position:relative}
+.brand small{position:absolute;left:1px;top:calc(100% + 4px);font:500 11px/1.2 -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:.2px;color:#696b6f;white-space:nowrap}
 .brand b{font-weight:400;letter-spacing:-1px}
 .status{margin-left:20px;display:flex;align-items:center;gap:9px;font-size:12px;font-weight:500;color:#555b5d;border-left:1px solid var(--line);padding-left:20px;height:18px}
 .status i{height:7px;width:7px;border-radius:50%;background:#888d93}
@@ -19,23 +21,22 @@ header>*,footer>*{pointer-events:auto}
 .status small{font:11px/1.2 "SF Mono",Menlo,monospace;color:#73787b;letter-spacing:.2px}
 .tools{margin-left:auto;display:flex;align-items:center;gap:4px}
 .tools button,#dismiss,#closeFirmware,.scale button{border-radius:50%;width:38px;height:38px}
-.tools button:hover,.scale button:hover,#dismiss:hover,#closeFirmware:hover:enabled,#guide:hover{background:#1416190b}
+.tools button:hover,.scale button:hover,#dismiss:hover,#closeFirmware:hover:enabled{background:#1416190b}
 #firmware{width:auto;padding:0 11px;font-size:13px;gap:6px;border-radius:14px}
 #firmware svg{width:18px;height:18px}
 [data-state=setup] #firmware{color:white;background:#222426;padding:0 15px}
 [data-state=setup] #firmware:hover:enabled{background:#393c3f}
 .tools button:disabled{opacity:.38;cursor:default;transform:none}
-#power:hover{color:#bf311e}[data-state=stopped] #power{background:#202326;color:white}
+#power:hover{color:#bf311e}[data-switch=off] #power{background:#202326;color:white}
 .divider{width:1px;height:19px;background:var(--line);margin:0 8px}
 #stage{position:absolute;inset:0;overflow:hidden}
 #scene{display:block;width:100%;height:100%;outline:none;touch-action:none;cursor:grab}#scene.drag{cursor:grabbing}
 .shadow{position:absolute;z-index:-1;left:50%;transform:translate(-50%,-50%);width:60%;height:7%;background:radial-gradient(closest-side,#29262438,#34302d17 55%,transparent);filter:blur(10px);opacity:0}
 footer{inset:auto 3.2% 1.2%}
 .dock{position:absolute;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:3px;padding:5px;border-radius:17px;background:#ffffffcf;box-shadow:0 8px 26px #12141a0d,0 1px 4px #1618200c,inset 0 0 0 1px #fff;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
-.dock button,#guide{height:40px;padding:0 15px;border-radius:12px;font-size:13px;font-weight:500;white-space:nowrap}
+.dock button{height:40px;padding:0 15px;border-radius:12px;font-size:13px;font-weight:500;white-space:nowrap}
 .dock button:hover{background:#00000009}
-.dock button.active,#guide[aria-pressed=true]{color:white;background:#252627}
-#guide{margin-left:-10px}
+.dock button.active{color:white;background:#252627}
 .scale{margin-left:auto;display:flex;align-items:center}
 .scale svg{width:16px;height:16px}
 #fit{width:55px;font:12px "SF Mono",Menlo,monospace;border-radius:12px}
@@ -43,37 +44,19 @@ footer{inset:auto 3.2% 1.2%}
 #toast{left:50%;transform:translate(-50%,0);bottom:calc(var(--bar) + 7px);font-size:13px;padding:10px 17px}
 #loading,#problem{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#52565b;text-align:center;line-height:1.8}
 #loading b{display:block;margin:14px auto;width:140px;height:2px;background:linear-gradient(90deg,#333,#333) left/var(--progress,5%) 100% no-repeat,#ccc;transition:background-size .2s}
-#markers{position:absolute;inset:0;pointer-events:none}
-.dot{position:absolute;transform:translate(-50%,-50%);width:14px;height:14px;border:2px solid #fffe;background:#202022a0;border-radius:50%;box-shadow:0 0 0 4px #ffffff26,0 1px 3px #0008}
-.dot b{position:absolute;font-size:10px;top:-18px;left:50%;transform:translateX(-50%);color:white;font-weight:600;white-space:nowrap;background:#15191ac9;padding:1px 4px;border-radius:4px}
 dialog{position:fixed;box-sizing:border-box;max-width:min(465px,95vw);border:1px solid white;box-shadow:0 24px 100px #0003;border-radius:24px;padding:24px 28px;background:#fafafa;color:inherit}
 dialog::backdrop{background:#13171942;backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px)}
 .title{display:flex;align-items:center;justify-content:space-between;font-size:19px;font-weight:600}
 dialog p,dialog small{display:block;font-size:13px;line-height:1.7;color:#5d6265}dialog small{font-size:11px}
 @keyframes pulse{to{opacity:.34}}
 @media(max-width:810px){.dock button{padding:0 11px}.status small{display:none}.tools{gap:0}.tools button{width:32px}.tools svg{width:18px}.scale button{width:29px}}
-@media(max-width:690px){.dock button i,#guide{display:none}.scale{margin:auto}.dock{bottom:55px}.status{margin-left:8px;padding-left:8px}.brand{font-size:17px;gap:4px}}
-.dot{width:8px;height:8px;border:1.5px solid white;background:#15191e;box-shadow:0 0 0 3px #0002}
-.dot::before{content:'';position:absolute;top:50%;left:50%;height:1px;width:var(--len);background:#85898b;transform:rotate(var(--rot));transform-origin:left center}
-.dot b{left:calc(50% + var(--x));top:calc(50% + var(--y));transform:translate(-50%,-50%);background:#fff;color:#262a2d;padding:6px 10px;font-size:12px;font-weight:500;box-shadow:0 2px 12px #1112;border-radius:7px}
-#remote{position:absolute;left:50%;bottom:calc(var(--bar)*.6 + 10px);transform:translate(-50%,50%);display:none;align-items:center;padding:4px;background:white;border-radius:14px;box-shadow:0 4px 20px #14141414}
-#remote button{min-width:42px;height:36px;border-radius:9px;font-weight:500;touch-action:manipulation}
-#remote button:first-child,#remote button:last-child{font-size:12px;padding:0 12px}
-#remote button:hover{background:#e8e8e8}
-body[data-view=lcd] #remote{display:flex}
-body[data-view=lcd] .scale,body[data-view=lcd] #guide,body[data-view=lcd] .dock button:not([data-view=lcd]),body[data-view=lcd] .divider{display:none}
+@media(max-width:690px){.dock button i{display:none}.scale{margin:auto}.dock{bottom:55px}.status{margin-left:8px;padding-left:8px}.brand{font-size:17px;gap:4px}}
+body[data-view=lcd] .scale,body[data-view=lcd] .dock button:not([data-view=lcd]),body[data-view=lcd] .divider{display:none}
 body[data-view=lcd] .dock{left:0;transform:none;bottom:auto}
 body[data-view=lcd] .dock [data-view=lcd]{font-size:0;gap:6px}
 body[data-view=lcd] .dock [data-view=lcd]::after{content:'返回机身';font-size:13px}
-.large:not([data-view=lcd]) .brand,.large:not([data-view=lcd]) .status,.large:not([data-view=lcd]) .tools,.large:not([data-view=lcd]) .scale,.large:not([data-view=lcd]) #guide{background:#ffffffed;border-radius:14px;padding:5px 10px;height:42px;border:0}
+.large:not([data-view=lcd]) .brand,.large:not([data-view=lcd]) .status,.large:not([data-view=lcd]) .tools,.large:not([data-view=lcd]) .scale{background:#ffffffed;border-radius:14px;padding:5px 10px;height:42px;border:0}
 .large:not([data-view=lcd]) .status{margin-left:6px}
-@media(max-width:860px){body[data-view=lcd] .dock{left:4px}#remote button{min-width:34px}}
-.tilt{display:flex;align-items:center;gap:9px;margin-left:12px;font:12px Menlo,monospace}
-.tilt output{min-width:3em}
-#tilt{width:clamp(76px,8vw,122px);accent-color:#292b2c;margin:0;cursor:ew-resize}
-body[data-view=lcd] .tilt{display:none}
-@media(max-width:965px){.tilt{margin-left:0}#guide{font-size:0;padding-right:7px}}
-@media(max-width:760px){#guide{display:none}.tilt{gap:5px}#tilt{width:64px}}
 @media(max-width:690px){.scale{margin:0 0 0 auto}}
 [hidden]{display:none!important}
 #fullPress{position:absolute;z-index:6;pointer-events:none;display:flex;align-items:center;gap:9px;height:44px;padding:0 18px;border-radius:24px;border:1px solid #fff5;background:#17191af5;color:#fff;box-shadow:0 5px 22px #0003;font-size:14px;font-weight:500;white-space:nowrap}
@@ -84,7 +67,7 @@ body[data-view=lcd] .tilt{display:none}
 #readImage.waiting{background:#e7e7e5;color:#222}
 #recording{position:absolute;top:calc(var(--bar)*.5);left:50%;transform:translate(-50%,-50%);padding:7px 13px;display:flex;align-items:center;gap:8px;font:13px Menlo,monospace;color:white;background:#232323f5;border-radius:16px;pointer-events:none}
 #recording i{width:9px;height:9px;background:#ff5148;border-radius:50%;animation:pulse 1s infinite alternate}
-.reviewing footer,.reviewing #remote{display:none!important}
+.reviewing footer{display:none!important}
 #review{position:absolute;display:flex;gap:6px;align-items:center;left:50%;bottom:calc(var(--bar)*.52 + 10px);transform:translate(-50%,50%);background:#fffffff5;padding:6px 9px;border-radius:18px;box-shadow:0 5px 22px #14141412;z-index:3}
 #review button{height:40px;width:40px;border-radius:13px}
 #review button:hover:enabled{background:#0001}
@@ -131,8 +114,68 @@ body[data-view=lcd] .tilt{display:none}
 .sourceList button[aria-pressed=true]::after{content:'✓';margin-left:auto}
 .sourceList b{width:21px;height:15px;border-radius:3px;background:#181818}
 .sourceList .chartSample{background:linear-gradient(90deg,#cf6042 25%,#ecbd37 25% 50%,#57a381 50% 75%,#497bb8 75%)}
-#remount{width:100%;height:42px;border-radius:12px;background:#242628;color:white;margin-bottom:10px;font-size:13px;font-weight:500}
-#remote [data-key=COLOR],#remote [data-key=DISPLAY],#remote [data-key=MENU]{font-size:12px;padding:0 10px}
 @media(max-width:980px){#sceneInput span,#card span{display:none}#sceneInput,#card{width:34px;padding:0}}
-@media(max-width:730px){body[data-view=lcd] #remote{left:auto;right:3%;transform:translateY(50%)}}
 #freshPlayback{border-radius:14px;font-size:12px;font-weight:500;white-space:nowrap;width:auto;padding:0 12px;background:#242628;color:white}
+#studio{--drawer:min(366px,95vw)}
+#studio:has(#storagePanel[open]) #stage{right:var(--drawer)}
+#studio:has(#storagePanel[open]) :is(footer,.tools){visibility:hidden}
+#storagePanel{inset:0 0 0 auto;margin:0;width:var(--drawer);height:100dvh;max-height:none;border:0;border-left:1px solid white;border-radius:0;background:#f7f7f6;padding:34px 24px 24px;box-shadow:-12px 0 48px #17191a16}
+#storagePanel[open]{display:flex;flex-direction:column;gap:14px}
+#storagePanel::backdrop{background:#191c201c;backdrop-filter:none;-webkit-backdrop-filter:none}
+.desktop #storagePanel{padding-top:var(--bar)}
+#storageTitle,#sdPath,#sdEntries>*{display:flex;align-items:center;gap:10px}
+#storageTitle svg{width:23px;height:23px}
+#sdPath{font-size:13px;color:#5d6265}
+#sdPath span,#sdEntries span,#sdConfirmation strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sdUp{width:26px;height:26px;flex-shrink:0;border-radius:8px;background:#00000008}
+#sdUp:disabled{display:none}
+#sdEntries{overflow:auto;min-height:84px;flex:1;color:#676c70;font-size:13px}
+#sdEntries>*{width:100%;justify-content:flex-start;padding:12px 10px;border-radius:10px;color:#242628}
+#sdEntries button:hover,#sdUp:hover{background:#0000000a}
+#sdEntries svg{width:17px;height:17px}
+#sdEntries small{margin-left:auto;flex-shrink:0;font-variant-numeric:tabular-nums}
+
+#sdDrop,#sdConfirmation{width:100%;border-radius:14px;background:#fff;padding:15px;font-size:13px}
+#sdDrop{flex-direction:column;gap:4px;border:1px dashed #b4b6b9}
+#sdDrop:hover:enabled,#storagePanel.dragging #sdDrop{background:#e8f0ea;border-color:#37855d}
+#storagePanel.dragging{box-shadow:inset 0 0 0 3px #37855d}
+#sdConfirmation strong{display:block}
+#sdConfirmation small{margin:6px 0 12px}
+#sdMessage{font-size:12px;color:#9e4327}
+#storagePanel[inert] #sdMessage{color:#555b5d}
+#writeSD{background:#242628;color:white}
+@media(max-height:670px){#storagePanel[open]{gap:8px;padding-bottom:14px}#sdDrop,#sdConfirmation{padding:10px}#sdDrop i{display:none}}
+
+/* The accessory view shares the WebGL canvas. Only the controls sit above it. */
+.magnifier,#inspectClose,.inspectZoom{background:#fffffff0;box-shadow:0 4px 16px #12141a14,0 1px 3px #1618200f;border:1px solid #fff}
+.magnifier{position:absolute;transform:translate(-50%,-50%);border-radius:50%;width:27px;height:27px;color:#45474a}
+.magnifier svg{width:16px;height:16px}
+.magnifier:hover{color:#111;background:white}
+.magnifier:active{transform:translate(-50%,-50%) scale(.95)}
+.inspecting #scene{filter:drop-shadow(0 11px 13px #19181a24)}
+.inspecting header,.inspecting footer,.inspecting .magnifier,.inspecting .shadow{opacity:calc(1 - var(--near))!important;pointer-events:none}
+#inspectClose,.inspectZoom{opacity:var(--near)}
+#inspect.returning{cursor:default}
+#inspect{outline:none;inset:0;margin:0;width:100%;height:100%;max-width:none;max-height:none;border:0;border-radius:0;background:transparent;box-shadow:none;touch-action:none;cursor:grab;overflow:hidden}
+#inspect::backdrop{background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none}
+#inspect.turning{cursor:grabbing}
+#inspectClose{position:absolute;right:3.2%;top:max(32px,5%);border-radius:50%;width:38px;height:38px}
+.inspectZoom{display:flex;position:absolute;left:50%;transform:translateX(-50%);bottom:4%;padding:4px;border-radius:16px}
+.inspectZoom button{width:38px;height:36px;border-radius:12px}
+.inspectZoom button:hover{background:#1416190b}
+#inspectFit{width:58px;font:12px Menlo,monospace}
+
+#language{font:600 12px/1 -apple-system,BlinkMacSystemFont,Arial,sans-serif;letter-spacing:.2px;white-space:nowrap}
+html:lang(en) body[data-view=lcd] .dock [data-view=lcd]::after{content:'Back to camera'}
+html:lang(en) #instructions{max-width:min(525px,95vw);max-height:86vh;overflow:auto}
+html:lang(en) #instructions p{line-height:1.5;margin:10px 0}
+html:lang(en) #firmwarePanel .firmwareActions button{padding:0 11px}
+html:lang(en) #toast{white-space:normal;max-width:min(90vw,560px);width:max-content;text-align:center}
+@media(max-width:1120px){html:lang(en) .status small{display:none}}
+@media(max-width:900px){html:lang(en) .dock button{padding:0 10px}}
+
+/* A disabled button does not reliably dispatch hover events in WebKit. */
+.cardTool{position:relative;display:inline-flex}
+#card:disabled{pointer-events:none}
+#cardHint{display:none;position:absolute;top:calc(100% + 7px);right:0;white-space:nowrap;pointer-events:none;padding:8px 12px;border-radius:9px;background:#17191af2;color:white;font-size:12px;font-weight:400}
+.cardTool:hover #card:disabled + #cardHint{display:block}

@@ -7,7 +7,7 @@
 </head>
 <body>
 <main id="studio">
- <header><div class="brand">SIGMA <b>FP2</b></div>
+ <header><div class="brand">SIGMA <b>FP2</b><small>作者 mimibumi</small></div>
  <div class="status"><i></i><span id="state" aria-live="polite">载入机身</span><small id="version"></small></div>
  <div class="tools">
  <button id="firmware" disabled title="固件管理" aria-label="固件管理" aria-haspopup="dialog" aria-controls="firmwarePanel"><i data-ico="chip"></i><span>固件</span></button>
@@ -15,11 +15,15 @@
  <button id="readImage" title="导入设置二维码图片" aria-label="导入设置二维码图片"><i data-ico="scan"></i><span>选择图片</span></button>
  <input hidden type="file" id="qrFile" accept="image/png,image/jpeg,image/heic,image/heif">
  <button id="freshPlayback" hidden title="重启相机并载入新文件">重启并载入新文件</button>
- <button id="card" title="虚拟存储" aria-label="虚拟存储" aria-haspopup="dialog" aria-controls="storagePanel"><i data-ico="sd"></i><span>SD</span></button>
+ <span class="cardTool">
+ <button id="card" disabled aria-describedby="cardHint" title="SD 卡目录" aria-label="SD 卡目录" aria-haspopup="dialog" aria-controls="storagePanel"><i data-ico="sd"></i><span>SD</span></button>
+ <span id="cardHint" role="tooltip">取出 SD 卡后查看目录</span>
+ </span>
  <span class="divider"></span>
  <button id="power" title="电源" aria-label="电源" data-ico="power"></button>
  <button id="restart" title="重新启动" aria-label="重新启动" data-ico="restart"></button>
  <span class="divider"></span>
+ <button id="language" title="Switch to English" aria-label="Switch to English">EN</button>
  <button id="help" title="操作指南" aria-label="操作指南" data-ico="help"></button>
  <button id="fullscreen" title="全屏" aria-label="全屏" data-ico="expand"></button>
  </div></header>
@@ -27,34 +31,22 @@
    <div class="shadow"></div>
    <canvas id="scene" tabindex="0" aria-label="FP2 三维机身，拖动旋转，滚轮缩放，点按机身按键"></canvas>
    <div id="fullPress" hidden><i data-ico="camera"></i><span>按下快门</span></div>
-   <div id="markers"></div>
+   <button id="inspectPack" class="magnifier" data-ico="magnify" title="放大查看电池" aria-label="放大查看电池" hidden></button>
+   <button id="inspectSD" class="magnifier" data-ico="magnify" title="放大查看 SD 卡" aria-label="放大查看 SD 卡" hidden></button>
    <div id="tip"></div>
    <div id="loading"><span>载入三维机身</span><b></b></div>
    <div id="problem" hidden></div>
  </section>
  <footer>
-   <button id="guide" aria-pressed="false"><i data-ico="focus"></i>按键提示</button>
-   <label class="tilt" title="屏幕开合角度"><input id="tilt" type="range" min="0" max="90" value="0" aria-label="屏幕开合角度" disabled><output id="degrees" for="tilt">0°</output></label>
    <div class="dock">
     <button data-view="rear" class="active"><i data-ico="rear"></i>背面</button>
     <button data-view="top"><i data-ico="top"></i>顶部</button>
     <button data-view="front"><i data-ico="front"></i>正面</button>
     <span class="divider"></span>
-    <button data-view="lcd" title="放大屏幕或返回机身"><i data-ico="zoom"></i>屏幕</button>
+    <button data-view="lcd" title="展开机顶和机背或返回机身"><i data-ico="zoom"></i>屏幕</button>
    </div>
    <div class="scale"><button id="minus" aria-label="缩小" data-ico="minus"></button><button id="fit" title="复位视角">100%</button><button id="plus" aria-label="放大" data-ico="plus"></button></div>
  </footer>
- <div id="remote">
- <button data-key="PLAY" title="原厂回放" aria-label="原厂回放" data-ico="start"></button>
- <button data-key="DISPLAY" title="显示信息">DISP</button>
- <button data-key="COLOR" title="色彩模式">COLOR</button>
- <button data-key="MENU" title="菜单 / 返回">MENU</button>
- <button data-key="LEFT" title="左">←</button>
- <button data-key="UP" title="上">↑</button>
- <button data-key="DOWN" title="下">↓</button>
- <button data-key="RIGHT" title="右">→</button>
- <button data-key="OK" title="确认">OK</button>
- </div>
  <div id="recording" hidden><i></i><span>00:00</span></div>
  <section id="review" hidden aria-label="本机文件预览">
    <button id="prevFile" data-ico="prev" aria-label="上一项"></button>
@@ -83,15 +75,16 @@
  <small>切到 CINE，按 DISPLAY 切换到电平表。模拟 1 kHz 双声道测试信号，录像仍无声。</small>
  </dialog>
  <dialog id="storagePanel" class="mediaPanel" aria-labelledby="storageTitle">
- <div class="title"><span id="storageTitle">虚拟存储</span><button aria-label="关闭" data-ico="close" autofocus></button></div>
- <p id="librarySummary"></p>
- <div class="firmwareActions">
-  <button id="storageFolder"><i data-ico="folder"></i>在访达中打开</button>
-  <button id="previewFiles"><i data-ico="picture"></i>本机预览</button>
+ <div class="title"><span id="storageTitle"><i data-ico="sd"></i>SD 卡</span><button aria-label="关闭" data-ico="close" autofocus></button></div>
+ <div id="sdPath"><button id="sdUp" aria-label="上一级" data-ico="prev"></button><span>根目录</span></div>
+ <div id="sdEntries"></div>
+ <input type="file" id="sdFile" accept=".bin,.fp2sim" hidden>
+ <button id="sdDrop" disabled><i data-ico="upload"></i><span>拖入固件或点此选择</span><small></small></button>
+ <div id="sdConfirmation" hidden>
+  <strong></strong><small></small>
+  <div class="firmwareActions"><button id="cancelSD">取消</button><button id="writeSD">写卡并重启</button></div>
  </div>
- <p>拍摄位置跟随相机的 SYSTEM → 记录存储。SD 卡和内部存储独立保存，机内删除和格式化会在重启后保留，电脑上的原件不变。</p>
- <button id="remount">重新载入并进入原厂回放</button>
- <small><span id="sdHint"></span>内置存储需重启载入。机内仅显示视频封面，播放录像请用本机预览。</small>
+ <small id="sdMessage" role="status" hidden></small>
  </dialog>
  <dialog id="firmwarePanel" aria-labelledby="firmwareTitle">
  <div class="title"><span id="firmwareTitle">固件管理</span><button id="closeFirmware" aria-label="关闭" data-ico="close" autofocus></button></div>
@@ -103,6 +96,14 @@
   <button id="switchFirmware" disabled>切换并重启</button>
  </div>
  </dialog>
+ <dialog id="inspect">
+  <button id="inspectClose" aria-label="关闭" data-ico="close" autofocus></button>
+  <div class="inspectZoom">
+   <button id="inspectMinus" aria-label="缩小" data-ico="minus"></button>
+   <button id="inspectFit" title="复位视角">100%</button>
+   <button id="inspectPlus" aria-label="放大" data-ico="plus"></button>
+  </div>
+ </dialog>
  <dialog id="instructions"><div class="title">操作指南<button id="dismiss" aria-label="关闭" data-ico="close"></button></div>
  <p>点击 MENU 打开或返回。点后拨轮的四个方向移动，点中心确认。</p>
  <p>切到顶部，点击或沿槽拖动电源和 CINE／STILL 拨杆。</p>
@@ -111,7 +112,9 @@
  <p>按播放键进入机内回放。DISPLAY 切换信息，前拨轮切换缩略图或放大，MENU 打开 PLAY 菜单。内置存储的新文件需重启载入。</p>
  <p>点右上角扫码图标选择设置码，再进入 SYSTEM → 管理设置 → 读取设置，由相机识别。</p>
  <p>拖动机身旋转，滚轮缩放。按住拨轮沿圆周转动，或在拨轮上滚动，可翻页或移动选项。</p>
- <p>轻触或拖动画面移动对焦框，回放照片时左右滑动翻页。拖动屏幕外框翻屏，点底栏「屏幕」放大，或双击外框切换。</p>
+ <p>轻触或拖动画面移动对焦框，回放照片时左右滑动翻页。拖动屏幕外框翻屏，点底栏「屏幕」或双击外框，同时操作上方的机顶和下方的机背。</p>
+ <p>关机后仍可试按机身按键。转到机底，点按或滑动 LOCK 开盖。点白色卡扣弹起电池并断电，再点电池取出。电源拨杆在 ON 时自动开机。</p>
+ <p>按一下 SD 卡弹出，再点取下。点击左侧的电池或 SD 卡拿近查看，拖动旋转，滚轮缩放。按 Esc 返回。将左侧物件拖到对应仓口，自动对齐后松手装入。</p>
  <p id="locale">简体中文　从初始菜单使用后拨轮，向左一次、向下两次、确认两次，再向上、向右、确认。</p>
  <small>使用模拟画面，曝光与色彩不代表真机。设置自动保存到本机。电源键待机，再次开机回到原画面。</small>
  </dialog>

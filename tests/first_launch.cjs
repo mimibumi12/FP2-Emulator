@@ -28,7 +28,7 @@ async function test(){
   })
   await page.goto(origin)
   await page.waitForSelector('body[data-state=setup] #loading',{state:'hidden'})
-  await page.waitForSelector('#tilt:enabled')
+  assert.equal(await page.locator('#tilt').count(),0)
   assert.equal(await page.textContent('#firmware span'),'选择固件')
   assert.equal(await page.textContent('#version'),'')
   assert.deepEqual(await page.evaluate(()=>window.picks),[])

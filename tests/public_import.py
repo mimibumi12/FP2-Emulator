@@ -53,9 +53,9 @@ def boot_menu():
                 if sent and digest == '07575be14c':
                     print('Original FP2 menu', digest, flush=True)
                     return
-                # The SD upgrade package changes only the remaining-shot
-                # counter (x=902..950, y=9..42). Pin both full scanouts.
-                chart=(('7572bfafb8','4b8c059eb4') if state.get('nativeStill')
+                # Studio's 256 GiB card saturates the remaining-shot
+                # counter at 9999. Pin both full scanouts.
+                chart=(('414d712cd6','9897f25544') if state.get('nativeStill')
                        else ('861fc6e418','8dc23a6917'))
                 if not sent and digest in chart:
                     with call('key', b'm') as result:

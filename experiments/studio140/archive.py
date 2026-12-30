@@ -12,8 +12,8 @@ def archive(stage, out):
     app = base / 'FP2 Studio.app'
     contents = app / 'Contents'
     info = plistlib.loads((contents / 'Info.plist').read_bytes())
-    assert info['CFBundleShortVersionString'] == '1.4.0'
-    assert info['CFBundleVersion'] == '5'
+    assert info['CFBundleShortVersionString'] == '1.5.0'
+    assert info['CFBundleVersion'] == '6'
     assert info['LSMinimumSystemVersion'] == '15.0'
     launcher = (contents / 'Resources/Runtime/launcher.py').read_text()
     assert 'STUDIO_140 = True' in launcher and 'session.camera_card=ORIGINAL/NAME' in launcher
@@ -26,7 +26,7 @@ def archive(stage, out):
         assert not f.is_symlink() and f.name != '.DS_Store', f
         assert f.suffix.lower() not in blocked and 'segments' not in f.parts, f
     out.mkdir(parents=True,exist_ok=False)
-    package = out / 'FP2-Studio-1.4.0-Mac-Apple-Silicon.zip'
+    package = out / 'FP2-Studio-1.5.0-Mac-Apple-Silicon.zip'
     with zipfile.ZipFile(package,'x',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
         for f in files:
             z.write(f,f.relative_to(base.parent))

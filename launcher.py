@@ -13,6 +13,9 @@ NATIVE_EDITION = False
 STUDIO_140 = False
 
 def main():
+    # The isolated macOS Python runtime leaves SIGPIPE at its default.
+    # A cancelled display request during SD remount must only end that reply.
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
     profile = Path.home()/'Library'/'Application Support'/'FP2 Studio'/'1002'
     from firmware_bin import ORIGINAL, NAME, verify_bin
     os.environ['FP2_STUDIO_BIN'] = '1'

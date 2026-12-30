@@ -18,7 +18,7 @@ class Client:
         origin='http://127.0.0.1:'+str(self.port)
         with urlopen(Request(origin+'/api/'+key,data,{'Origin':origin,'Content-Type':'text/plain'}),timeout=25) as r:
             body=r.read()
-        if key=='frame' or key.startswith('media/'):return body
+        if key=='frame' or key.startswith(('media/','sd/photo?file=')):return body
         return json.loads(body) if body else None
     def command(self,cmd):
         self.proc.stdin.write(json.dumps(cmd).encode()+b'\n')
@@ -102,11 +102,11 @@ def test(home):
         movie=c.api('finish',b'')['item']['id']
         moviebytes=c.api('media/'+movie)
         assert b'ftyp' in moviebytes[:32]
-        ids=[(lab/n).stat().st_ino for n in ('NativeSD.img','System/emmc.img','Before3290/emmc.img')]
+        ids=[(lab/n).stat().st_ino for n in ('NativeSD256.img','System/emmc.img','Before3290/emmc.img')]
     with run(app,home) as c:
         c.live()
         assert c.api('media/'+movie)==moviebytes and c.api('media/'+photo)==raw
-        assert ids==[(lab/n).stat().st_ino for n in ('NativeSD.img','System/emmc.img','Before3290/emmc.img')]
+        assert ids==[(lab/n).stat().st_ino for n in ('NativeSD256.img','System/emmc.img','Before3290/emmc.img')]
         assert library_files()==baseline
         print('PASS restart retained eMMC, SD, JPEG, MOV, library and pre-update snapshot')
 
@@ -121,10 +121,16 @@ def existing(home):
     sp.run(['cp','-cR',prior,lab],check=True)
     media=[lab/'NativeSD.img',lab/'System/emmc.img',lab/'Before3290/emmc.img']
     ids=[p.stat().st_ino for p in media]
+    original_time=media[0].stat().st_mtime_ns
     files=list((lab/'SD').rglob('*.JPG'))
     assert files
     saved=files[0].read_bytes()
     assert b'Sigma FP2 Ver1.01.3290' in saved
+    # Studio exports to 1002/SD, unlike the older standalone 9:8 lab.
+    # Use the exported MPF as the seed for the new physical card.
+    target=base/'SD'/files[0].relative_to(lab/'SD')
+    target.parent.mkdir(parents=True,exist_ok=True)
+    target.write_bytes(saved)
     with (lab/'session.lock').open('ab') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         with run(app,home) as c:
@@ -137,6 +143,10 @@ def existing(home):
         state=c.wait(lambda s:s.get('nativeStill') and s['firmwareVersion'].startswith('1.01.3290'))
         assert 'studioMode' not in state and c.api('firmware')['writable']
         assert [p.stat().st_ino for p in media]==ids
+        assert media[0].stat().st_mtime_ns==original_time
+        assert (lab/'NativeSD256.img').stat().st_size==256<<30
+        c.api('sd-contact',b'0')
+        assert c.api('sd/photo?file='+target.relative_to(base/'SD').as_posix())==saved
         c.wait(lambda s:len(c.api('card')['items'])>0)
         assert any(c.api('media/'+i['id'])==saved for i in c.api('card')['items'])
         print('PASS existing 9:8 system, SD, original MPF bytes, profile lock and firmware import')

@@ -29,10 +29,15 @@ async function test(){
    await route.fulfill({response,body:js+`
     const original=renderer.render.bind(renderer)
     const probe=window.probe={hash:'', samples:[], pending:null}
+    window.keyPoint=key=>{
+     const pt=pieces.get(keyName(key)).joint.getWorldPosition(V())
+     pt.y+=key==='UP'?9:key==='DOWN'?-9:0
+     pt.project(camera)
+     return [(1+pt.x)*width/2,(1-pt.y)*height/2]
+    }
     let serial=-1
     document.addEventListener('pointerdown',e=>{
-     const button=e.target.closest('[data-key]')
-     if(button)probe.pending={key:button.dataset.key,at:performance.now()}
+     if(e.target===canvas)probe.pending={key:pointing(e.clientX,e.clientY),at:performance.now()}
     },true)
     renderer.render=(...args)=>{
      original(...args)
@@ -55,7 +60,7 @@ async function test(){
   await page.waitForTimeout(700)
   async function send(key,target){
    const index=await page.evaluate(()=>probe.samples.length)
-   await page.click('[data-key="'+key+'"]',{delay:65})
+   await page.mouse.click(...await page.evaluate(key=>keyPoint(key),key),{delay:65})
    await page.waitForFunction(([index,h])=>probe.samples.slice(index).some(row=>row[1]===h),[index,target],{timeout:4500})
    return page.evaluate(([index,h])=>probe.samples.slice(index).find(row=>row[1]===h)[2],[index,target])
   }

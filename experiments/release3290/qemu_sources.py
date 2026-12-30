@@ -5,7 +5,7 @@ import tarfile,io,subprocess,sys
 root=Path(__file__).resolve().parents[2]
 source=root/'.checks/fieldpack/qemu-10.2.0-fp2.tar.xz'
 native=root/'FP2-VM/native'
-files=['hw/core/peripherals.inc','hw/core/wire.inc',
+files=['hw/core/rtc.inc','hw/core/peripherals.inc','hw/core/wire.inc',
        'hw/rx/wire.inc','hw/rx/rx-ports.inc','hw/rx/rx-clock.inc','hw/rx/rx-flash.inc',
        'target/rx/disas.c','target/rx/translate.c']
 target=Path(sys.argv[1])
@@ -28,7 +28,7 @@ with target.open('xb') as dst, subprocess.Popen(['xz','-3','-T2','-c'],stdin=sub
             else:
                 new.addfile(entry,old.extractfile(entry) if entry.isfile() else None)
         for name,data in updates.items():
-            if not name.endswith('rx-flash.inc'):raise ValueError('missing '+name)
+            if not name.endswith(('rx-flash.inc','rtc.inc')):raise ValueError('missing '+name)
             entry=tarfile.TarInfo(name)
             entry.size=len(data)
             new.addfile(entry,io.BytesIO(data))

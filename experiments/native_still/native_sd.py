@@ -12,15 +12,18 @@ from studio_card import STILL
 
 
 def attach(temp, root, update=None):
-    from media import make_image
+    from media import make_image,SECTOR,STUDIO_SD_NAME,sd_size
     if root is None or root.is_symlink():
         raise ValueError('需要独立的虚拟 SD 卡目录。')
     unified=os.getenv('FP2_STUDIO_CAMERA')=='1'
     disk_home=Path(os.environ['FP2_SYSTEM_DISK']).parent if unified else root.parent
-    card = disk_home/'NativeSD.img'
+    # The new Studio SD is a separate physical medium. Never resize,
+    # replace or write the backing used by previous 64 GiB releases.
+    size=sd_size()
+    card = disk_home/(STUDIO_SD_NAME if size==256<<30 else 'NativeSD.img')
     if not card.exists():
         with tempfile.TemporaryDirectory(dir=root.parent) as folder:
-            blank = make_image(folder, filename='blank.img', end=0x8000000)
+            blank = make_image(folder, filename='blank.img', end=size//SECTOR)
             if update is not None:
                 from media import seed_update
                 seed_update(blank,update)
@@ -30,7 +33,7 @@ def attach(temp, root, update=None):
             blank.chmod(0o600)
             os.link(blank,card)
     info = card.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size!=64<<30 or info.st_nlink!=1:
+    if not stat.S_ISREG(info.st_mode) or info.st_size!=size or info.st_nlink!=1:
         raise ValueError('虚拟 SD 卡映像不完整。')
     (temp/'sd.img').symlink_to(card)
     for name in ('sd.entries','internal.entries'):

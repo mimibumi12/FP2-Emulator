@@ -24,6 +24,16 @@ final class HeaderDragArea: NSView {
     override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
 }
 
+// Preserve normal text editing menus in the native file sheets.
+final class StudioView: WKWebView {
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        for item in menu.items where item.action == #selector(WKWebView.reload(_:)) {
+            menu.removeItem(item)
+        }
+    }
+}
+
 @main
 final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     var window: NSWindow!
@@ -36,6 +46,8 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     var importing = false
     var replies = Data()
     var localPort: Int?
+    var english: Bool { UserDefaults.standard.string(forKey:"StudioLanguage") == "en" }
+    func localized(_ zh:String,_ en:String) -> String { english ? en : zh }
     let base = Bundle.main.bundleURL.deletingLastPathComponent()
 
     @MainActor
@@ -53,7 +65,7 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
                           styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],
                           backing:.buffered,defer:false)
         window.contentMinSize=NSSize(width:810,height:570)
-        window.title="FP2 · 相机模拟器"
+        window.title=localized("FP2 · 相机模拟器","FP2 · Camera Simulator")
         window.backgroundColor=NSColor(srgbRed:0.945,green:0.945,blue:0.937,alpha:1)
         window.appearance=NSAppearance(named:.aqua)
         window.titleVisibility = .hidden
@@ -78,7 +90,10 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
           measure()
         })()
         """, injectionTime:.atDocumentEnd, forMainFrameOnly:true))
-        view=WKWebView(frame:window.contentView!.bounds,configuration:config)
+        let language = english ? "en" : "zh-CN"
+        config.userContentController.addUserScript(WKUserScript(
+            source: "window.fp2Language='\(language)'", injectionTime:.atDocumentStart, forMainFrameOnly:true))
+        view=StudioView(frame:window.contentView!.bounds,configuration:config)
         view.autoresizingMask=[.width,.height]
         view.navigationDelegate=self
         view.uiDelegate=self
@@ -117,13 +132,13 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             }
         }
         process.terminationHandler = { [weak self] _ in
-            DispatchQueue.main.async { if let self,!self.closing { self.fail("无法连接本地模拟器。请检查 bridge.py、模型和原厂固件目录是否完整。") } }
+            DispatchQueue.main.async { if let self,!self.closing { self.fail(self.localized("无法连接本地模拟器。请检查 bridge.py、模型和原厂固件目录是否完整。","Could not start FP2 Studio. Check that the app is complete.")) } }
         }
         do { try process.run() } catch {fail(error.localizedDescription)}
     }
     func fail(_ text:String) {
         let a=NSAlert()
-        a.messageText="FP2 启动失败"
+        a.messageText=localized("FP2 启动失败","FP2 failed to start")
         a.informativeText=text
         a.runModal()
         NSApp.terminate(nil)
@@ -141,15 +156,15 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     func chooseFirmware(setup: Bool = false) {
         guard !importing else { return }
         guard window.attachedSheet == nil else {
-            importDone(["error":"请先关闭其他对话框。"])
+            importDone(["error":localized("请先关闭其他对话框。","Close the other dialog first.")])
             return
         }
         importing=true
         let panel=NSOpenPanel()
-        panel.title=setup ? "选择 FP2 1.01 原厂固件" : "导入 FP2 固件"
-        panel.message=setup ? "请选择完整的 FP2_V101.BIN。校验后保存在本机，下次打开自动加载。"
-                            : "选择受支持的 FP2 升级包、同版主程序 BIN、segments 文件夹或 resources/3004 图标文件夹。"
-        panel.prompt=setup ? "导入并启动" : "导入"
+        panel.title=setup ? localized("选择 FP2 1.01 原厂固件","Choose original FP2 1.01 firmware") : localized("导入 FP2 固件","Import FP2 firmware")
+        panel.message=setup ? localized("请选择完整的 FP2_V101.BIN。校验后保存在本机，下次打开自动加载。","Choose the complete FP2_V101.BIN file. After verification, it will be stored locally and loaded at startup.")
+                            : localized("选择受支持的 FP2 升级包、同版主程序 BIN、segments 文件夹或 resources/3004 图标文件夹。","Choose an FP2 update, a matching main BIN, a segments folder or a resources/3004 icon folder.")
+        panel.prompt=setup ? localized("导入并启动","Import and start") : localized("导入","Import")
         panel.canChooseDirectories = !setup
         panel.canChooseFiles=true
         panel.allowsMultipleSelection=false
@@ -166,7 +181,7 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
                 line.append(10)
                 try self.control.fileHandleForWriting.write(contentsOf:line)
             } catch {
-                self.importDone(["error":"无法连接本地固件管理器。"])
+                self.importDone(["error":self.localized("无法连接本地固件管理器。","Cannot reach the firmware manager.")])
             }
         }
     }
@@ -178,28 +193,16 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             return
         }
         switch message.body as? String {
+        case "language:en", "language:zh-CN":
+            let value = (message.body as? String) == "language:en" ? "en" : "zh-CN"
+            UserDefaults.standard.set(value, forKey:"StudioLanguage")
+            window.title=localized("FP2 · 相机模拟器","FP2 · Camera Simulator")
         case "setup":
             chooseFirmware(setup: true)
         case "firmware":
             chooseFirmware()
         case "fullscreen":
             window.toggleFullScreen(nil)
-        case "card", "internal":
-            let volume = message.body as? String == "internal" ? "Internal" : "SD"
-            let environment = ProcessInfo.processInfo.environment
-            let lab = environment["FP2_UPDATE_LAB"] == "1"
-            let folder = environment["FP2_STUDIO_SD_FIXTURE"] == nil ? "UpdateLab/" : "UpdateLab3290/"
-            let directory = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support/FP2 Studio/1002/" + (lab ? folder : "") + volume, isDirectory:true)
-            do {
-                try FileManager.default.createDirectory(at:directory, withIntermediateDirectories:true)
-                if !NSWorkspace.shared.open(directory) { throw CocoaError(.fileReadUnknown) }
-            } catch {
-                let alert = NSAlert()
-                alert.messageText="无法打开虚拟存储"
-                alert.informativeText=error.localizedDescription
-                alert.beginSheetModal(for:window)
-            }
         default: break
         }
     }
@@ -210,14 +213,23 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             completionHandler(nil)
             return
         }
-        let panel=NSOpenPanel()
-        panel.title="选择图片"
-        panel.allowedContentTypes=[.png,.jpeg,.heic,.heif]
-        panel.canChooseDirectories=false
-        panel.canChooseFiles=true
-        panel.allowsMultipleSelection=false
-        panel.beginSheetModal(for:window) { result in
-            completionHandler(result == .OK ? panel.urls : nil)
+        webView.evaluateJavaScript("document.querySelector('#storagePanel').open") { [weak self] result, _ in
+            guard let self, self.window.attachedSheet == nil else {
+                completionHandler(nil)
+                return
+            }
+            let firmware = result as? Bool == true
+            let panel=NSOpenPanel()
+            panel.title=firmware ? self.localized("选择虚拟 SD 卡升级包","Choose an update for the virtual SD card") : self.localized("选择图片","Choose an image")
+            panel.allowedContentTypes=firmware
+                ? ["bin","fp2sim"].compactMap { UTType(filenameExtension:$0) }
+                : [.png,.jpeg,.heic,.heif]
+            panel.canChooseDirectories=false
+            panel.canChooseFiles=true
+            panel.allowsMultipleSelection=false
+            panel.beginSheetModal(for:self.window) { result in
+                completionHandler(result == .OK ? panel.urls : nil)
+            }
         }
     }
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {

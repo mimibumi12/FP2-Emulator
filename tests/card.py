@@ -79,6 +79,8 @@ class CardTests(unittest.TestCase):
         thread.start()
         try:
             url='http://127.0.0.1:%s/api/'%server.server_port
+            self.assertFalse(json.load(urlopen(url+'card'))['items'])
+            server.session.sd_contact(False)
             item=json.load(urlopen(url+'card'))['items'][0]
             path=server.session.card.file(item['id'])
             self.assertTrue(item['video'])

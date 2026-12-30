@@ -1,3 +1,4 @@
+import {t,english} from './language.js'
 const $=s=>document.querySelector(s)
 
 export function createFirmware({desktop,toast,blocked,switchTo}){
@@ -11,13 +12,19 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
   if(version)versions.set(id,version)
   if(!changed&&id===active)return
   active=id
+  renderHeader()
+ }
+ window.addEventListener('studio-language',renderHeader)
+ function renderHeader(){
+  const id=active
+  if(id==='')return
   const setup=id===null
   open.disabled=false
-  open.querySelector('span').textContent=setup?'选择固件':'固件'
-  open.setAttribute('aria-label',setup?'选择固件':'固件管理')
+  open.querySelector('span').textContent=t(setup?'选择固件':'固件')
+  open.setAttribute('aria-label',t(setup?'选择固件':'固件管理'))
   if(setup){
    $('#version').textContent=''
-   open.title='选择原厂完整固件 FP2_V101.BIN'
+   open.title=t('选择原厂完整固件 FP2_V101.BIN')
    open.removeAttribute('aria-controls')
    return
   }
@@ -25,10 +32,10 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
   const base=versions.get(id)
   const tag=id==='builtin'?(base||'1.01'):(base?base+' · ':'')+id.slice(0,8)
   $('#version').textContent='FW '+tag
-  open.title='固件管理 · '+(id==='builtin'?'机身固件 '+tag:'本机副本 '+tag)
+  open.title=t('固件管理')+' · '+t(id==='builtin'?'机身固件':'本机副本')+' '+tag
  }
  function message(text,error=false){
-  notice.textContent=text
+  notice.textContent=t(text)
   notice.classList.toggle('error',error)
  }
  function controls(task=''){
@@ -37,7 +44,7 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
   pick.disabled=!!busy||!desktop||!writable
   run.hidden=!selected||selected===active
   run.disabled=!!busy||!selected||selected===active
-  run.textContent=busy==='switch'?'正在重启…':selected==='builtin'&&active!=='builtin'?'切回默认并重启':'切换并重启'
+  run.textContent=t(busy==='switch'?'正在重启…':selected==='builtin'&&active!=='builtin'?'切回默认并重启':'切换并重启')
   list.inert=!!busy
  }
  function row(item){
@@ -47,15 +54,15 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
   radio.checked=item.id===selected
   name.textContent=item.name
   name.title=item.name
-  detail.textContent=item.id==='builtin'?(item.installed?'机身固件':'本机原厂'):
+  detail.textContent=item.id==='builtin'?t(item.installed?'机身固件':'本机原厂'):
     (item.version?'FP2 '+item.version+' · ':'')+
-    (item.custom?'自定义 · '+item.changed.join(' / '):'原厂副本')+' · '+item.id.slice(0,8)
+    (item.custom?t('自定义')+' · '+item.changed.map(t).join(' / '):t('原厂副本'))+' · '+item.id.slice(0,8)
   body.append(name,detail)
   if(item.installed)label.dataset.installed=''
   label.append(radio,body)
   if(item.id===active){
    const marker=document.createElement('em')
-   marker.textContent='当前'
+   marker.textContent=t('当前')
    label.append(marker)
   }
   return label
@@ -73,7 +80,7 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
    if(!response.ok)throw Error()
    const data=await response.json()
    if(data.supported?.length){
-    $('#supportedBins').textContent=data.supported.map(s=>s.filename).join('、')
+    $('#supportedBins').textContent=data.supported.map(s=>s.filename).join(english?', ':'、')
    }
    update(data.active,data.items.find(i=>i.id===data.active)?.version)
    for(const item of data.items)if(item.version)versions.set(item.id,item.version)

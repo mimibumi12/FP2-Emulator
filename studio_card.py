@@ -18,8 +18,8 @@ STILL = re.compile(r'DCIM/[0-9]{6}[_A-Z][0-9]/(?:FP|_F)_([0-9]{5})\.JPG')
 CLIP = re.compile(r'CINEMA/[A-Z]([0-9]{3})_([0-9]{3})_[0-9]{8}\.MOV')
 # Allow for exFAT metadata. The emulated eMMC also reserves its final
 # 0x2a0000 sectors for private camera data, including the original UI icons.
-CAPACITY = 64 * 1024**3 - 32 * 1024**2
-INTERNAL_CAPACITY = CAPACITY - 0x2a0000 * 512
+CAPACITY = 256 * 1024**3 - 32 * 1024**2
+INTERNAL_CAPACITY = (64<<30) - (32<<20) - 0x2a0000 * 512
 CLUSTER = 128 * 1024
 
 

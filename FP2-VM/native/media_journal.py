@@ -13,7 +13,8 @@ class MediaJournal:
     def __init__(self,temp,root,drive):
         self.root=root
         self.path=temp/(drive+'.writes')
-        self.end=0x8000000 if drive=='sd' else 0x7d00000
+        from media import sd_size,SECTOR
+        self.end=sd_size()//SECTOR if drive=='sd' else 0x7d00000
         self.offset=0
         self.mount(temp/(drive+'.entries'))
 

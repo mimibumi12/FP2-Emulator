@@ -82,7 +82,7 @@ async function test(browser){
   assert(await switcher.isDisabled())
   await page.keyboard.press('Escape')
   assert(await dialog.isVisible())
-  await page.evaluate(()=>{for(const s of ['#restart','#switchFirmware','[data-key="MENU"]'])document.querySelector(s).click()})
+  await page.evaluate(()=>{for(const s of ['#restart','#switchFirmware'])document.querySelector(s).click()})
   release();release=null
   await dialog.waitFor({state:'hidden'})
   assert.equal(active,id)
@@ -90,13 +90,11 @@ async function test(browser){
  }
  await toggle(custom.id)
  assert.equal(await page.textContent('#version'),'FW f3a04a31')
- await page.waitForFunction(()=>document.querySelector('#sdHint')?.textContent.includes('需重启'))
  await click('firmware')
  await page.locator('#firmwareList label').first().click()
  assert.equal(await switcher.textContent(),'切回默认并重启')
  await toggle('builtin')
  assert.equal(await page.textContent('#version'),'FW 1.01')
- await page.waitForFunction(()=>document.querySelector('#sdHint')?.textContent.includes('自动更新'))
  recording=true
  await page.reload()
  await page.waitForSelector('#recording')

@@ -1,16 +1,23 @@
+import {t} from './language.js'
 import {createPowerDisplay} from './power.js'
 import {createMedia} from './card.js'
 import {createFirmware} from './firmware.js'
-import {unlock,sound} from './mechanics.js'
+import {detailLCD} from './lcd_back.js'
+import {createInspector} from './inspect.js'
+import {createBattery} from './battery.js'
+import {strapMotion} from './lugs.js'
+import {unlock,sound,buttonSound} from './mechanics.js'
 import * as T from './vendor/three.module.min.js'
 import {GLTFLoader} from './vendor/loaders/GLTFLoader.js'
 import {RoomEnvironment} from './vendor/RoomEnvironment.js'
 
 const $=s=>document.querySelector(s)
 const icons={
+ magnify:'M16 16l5 5 M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0 M6.7 10h6.6 M10 6.7v6.6',
  picture:'M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
  chip:'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
- folder:'M3 6V4h7l2 3h9v13H3z M9 13h6m-3-3v6',
+ folder:'M3 6V4h7l2 3h9v13H3z',
+ upload:'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
  camera:'M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
  scan:'M3 9V3h6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6 M7 7h3v3H7z M14 7h3v3h-3z M7 14h3v3H7z M14 14h1v2h2v1',
  sd:'M5 21V8l5-5h9v18z M10 7v2m3-3v3m3-3v3 M8 15h8',
@@ -19,19 +26,22 @@ const icons={
  restart:'M3 4v6h6 M3.4 10A9 9 0 1 1 5 18',
  help:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M9.6 9a2.45 2.45 0 1 1 3.8 2.1Q12 12 12 13.4M12 16.5v.1',
  expand:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',
- focus:'M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3 M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
  rear:'M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2 M5 8h10v8H5z M18.3 9h.3m-.3 3h.3m-.3 3h.3',
  front:'M4 6h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V8q0-2 2-2 M5 4h4 M16 12.5a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M18.5 9h.5',
  top:'M3 7h18v10H3z M9 7V5h6v2 M5 10h4 M19 12a2.2 2.2 0 1 1-4.4 0 2.2 2.2 0 0 1 4.4 0',
  zoom:'M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2 M6 14v2h3m6-8h3v2 M18 8l-4 4 M6 16l4-4',
  minus:'M5 12h14',plus:'M5 12h14 M12 5v14',close:'M5 5l14 14M5 19L19 5'
 }
-document.querySelectorAll('[data-ico]').forEach(el=>{
+function drawIcon(el){
  el.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+icons[el.dataset.ico]+'"/></svg>'
-})
+}
+document.querySelectorAll('[data-ico]').forEach(drawIcon)
+// Studio has no browser navigation actions.
+document.addEventListener('contextmenu',event=>event.preventDefault(),true)
 const desktop=window.webkit?.messageHandlers?.desktop
 if(desktop) document.body.classList.add('desktop')
-const labels={MENU:'菜单 / 返回',OK:'确认',AEL:'曝光锁定',QS:'快速设置',
+const labels={BATTERY_SD:'SD 卡 · 256 GB',BATTERY_LOCK:'电池盖锁扣 · 点击或滑动',BATTERY_DOOR:'电池盖',
+ BATTERY_PACK:'电池',BATTERY_RELEASE:'电池卡扣',MENU:'菜单 / 返回',OK:'确认',AEL:'曝光锁定',QS:'快速设置',
  PLAY:'回放',DISPLAY:'显示信息',COLOR:'色彩模式',MODE:'拍摄模式',
  UP:'上',DOWN:'下',LEFT:'左',RIGHT:'右',POWER:'电源',MODE_SWITCH:'CINE / STILL',
  SHUTTER:'半按快门 · 按住拖动全按',REC:'录制键',LENS_RELEASE:'镜头释放',DIAL_TOP:'前拨轮 · 滚动翻页'}
@@ -40,16 +50,18 @@ const command={MENU:'m',OK:'o',AEL:'a',QS:'q',PLAY:'p',DISPLAY:'i',COLOR:'c',MOD
 const canvas=$('#scene'), tip=$('#tip'), notice=$('#toast'), dialog=$('#instructions')
 let noticeTimer
 function toast(s,ms=2400){
- notice.textContent=s;notice.style.opacity=1;clearTimeout(noticeTimer)
+ notice.textContent=t(s);notice.style.opacity=1;clearTimeout(noticeTimer)
  noticeTimer=setTimeout(()=>notice.style.opacity=0,ms)
 }
-const fail=s=>{$('#loading').hidden=true;$('#problem').hidden=false;$('#problem').textContent=s}
+const fail=s=>{$('#loading').hidden=true;$('#problem').hidden=false;$('#problem').textContent=t(s)}
 const renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:true,powerPreference:'high-performance'})
 renderer.setPixelRatio(Math.min(devicePixelRatio,2))
 renderer.outputColorSpace=T.SRGBColorSpace
 renderer.toneMapping=T.ACESFilmicToneMapping
 renderer.toneMappingExposure=1.06
-const scene=new T.Scene(),camera=new T.PerspectiveCamera(16,1,1,1600)
+const scene=new T.Scene(),orbitCamera=new T.OrthographicCamera(-1,1,1,-1,1,400)
+const backCamera=new T.OrthographicCamera(),topCamera=new T.OrthographicCamera()
+let camera=orbitCamera,splitY=0
 const pmrem=new T.PMREMGenerator(renderer)
 const studio=new RoomEnvironment()
 // Broad highlights keep the black body distinct from the metal mount.
@@ -62,7 +74,11 @@ function sun(x,y,z,color,power){
  const l=new T.DirectionalLight(color,power);l.position.set(x,y,z);scene.add(l)
 }
 sun(-3,6,4,0xfffdfa,2.15);sun(3,1,4,0xe2ecff,.88);sun(-3,3,-3,0xffffff,1.95)
+sun(-2,-5,-2,0xfffdfa,1.25)
 const model=new T.Group()
+let battery,swing,lockPin
+let batteryPresent=true,switchOn=true
+const contactQueue=[]
 model.scale.setScalar(1000)
 model.rotation.y=Math.PI
 scene.add(model)
@@ -84,15 +100,14 @@ model.add(lcd)
 const pieces=new Map()
 const V=(...a)=>new T.Vector3(...a)
 const PI=Math.PI, clamp=T.MathUtils.clamp
-const presets={rear:[.32,.186],top:[0,PI/2-.001],front:[PI-.27,.14],lcd:[0,PI/4]}
+const presets={rear:[.32,.186],top:[0,PI/2-.001],front:[PI-.27,.14]}
 let pose='rear',yaw=presets.rear[0],pitch=presets.rear[1],ty=yaw,tp=pitch,zoom=1,targetZoom=1
-let focus=0,dirty=true,showHints=false,loaded=false,state='',lastFrame=-1,transition=false,revision=0
-let width,height,dist,hover='',hold='',press=null,wheelAt=0
+let dirty=true,loaded=false,state='',lastFrame=-1,transition=false,revision=0
+let width,height,orbitScale,hold='',press=null,wheelAt=0
 const frameTarget=V(),pointer=V(),ray=new T.Raycaster()
 const panel=new T.Group(),support=new T.Group(),axisX=V(1,0,0)
 const hinge=V(),link=V(),pinAtRest=V(),glass=V(),worldScale=V(-1000,1000,-1000)
-let tilt=0,rest=PI/4,ratio=1/3
-const tiltControl=$('#tilt')
+let tilt=0,rest=PI/4,ratio=1/3,flexLCD
 function pinAt(a){
  return link.clone().applyAxisAngle(axisX,-a*ratio).add(hinge)
 }
@@ -105,14 +120,21 @@ function setTilt(a){
  panel.position.copy(pinAt(tilt)).sub(pinAtRest.clone().applyQuaternion(panel.quaternion))
  lcd.position.copy(glass).applyQuaternion(panel.quaternion).add(panel.position)
  lcd.rotation.set(-tilt,PI,0,'YXZ')
+ flexLCD?.()
  screenCenter.copy(lcd.position).multiply(worldScale)
  screenUp.set(0,Math.cos(tilt),-Math.sin(tilt))
- presets.lcd[1]=Math.min(tilt,PI/2-.0001)
- tiltControl.value=Math.round(T.MathUtils.radToDeg(tilt))
- $('#degrees').textContent=tiltControl.value+'°'
  dirty=true
 }
-tiltControl.oninput=()=>setTilt(T.MathUtils.degToRad(+tiltControl.value))
+// Only a physical gesture moves the latch. View presets also call setTilt
+// to arrange the model but should never produce a mechanical sound.
+function moveScreen(angle){
+ const closed=tilt===0
+ setTilt(angle)
+ if(closed!==(tilt===0)){
+  unlock()
+  sound(closed?'unlatch':'latch')
+ }
+}
 function mountScreen(root){
  const {node,joint,point,normal}=pieces.get('LCD')
  const data=node.userData
@@ -134,16 +156,16 @@ function mountScreen(root){
  node.material=new T.MeshBasicMaterial({color:0x060709,toneMapped:false})
  root.add(panel,support)
  panel.add(joint,root.getObjectByName('LCD_frame'))
+ flexLCD=detailLCD(panel,pinAt(PI/2),pinAtRest,rest,support,hinge,ratio)
  support.add(root.getObjectByName('LCD_support'))
  setTilt(0)
- tiltControl.disabled=false
 }
 const boundsPoints=[],movingBounds=[],projection=new T.Matrix4(),projected=new T.Vector3()
-// Center the articulated silhouette, including the screen protruding past
-// the strap lugs. Keep the full-size LCD preset aligned with its own normal.
+// Keep the body pivot fixed. An extended LCD can stick out past the
+// viewport, so only then translate the frame to center the full outline.
 function frameBody(){
  camera.clearViewOffset()
- if(!boundsPoints.length||focus>.999)return
+ if(!tilt||!boundsPoints.length)return
  panel.updateWorldMatrix(true,false);support.updateWorldMatrix(true,false)
  for(const [v,local,part] of movingBounds)v.copy(local).applyMatrix4(part.matrixWorld)
  projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
@@ -153,12 +175,46 @@ function frameBody(){
   x0=Math.min(x0,projected.x);x1=Math.max(x1,projected.x)
   y0=Math.min(y0,projected.y);y1=Math.max(y1,projected.y)
  }
- const margin=Math.max(76,height*.115)
- const factor=Math.min(1,1.76*zoom/(x1-x0),(2-4*margin/height)*zoom/(y1-y0))
- const scale=1/(factor+(1-factor)*focus)
- camera.setViewOffset(width,height,
-  width*((x0+x1)*(1-focus)/4+(1-scale)/2),
-  height*(-(y0+y1)*(1-focus)/4+(1-scale)/2),width*scale,height*scale)
+ camera.setViewOffset(width,height,width*(x0+x1)/4,-height*(y0+y1)/4,width,height)
+}
+// The same physical model is rendered twice. Both projections use canvas
+// coordinates, including for ray casting and drags across the dividing line.
+function layoutViews(){
+ const bar=clamp(height*.11,78,112)
+ const margin=battery?.margin()||0
+ const scale=Math.min((height-2*bar)/121,width*(.90-.13*margin)/125)
+ splitY=Math.round(height/2-13*scale)
+ function place(view,centerY,top){
+  view.left=-width/(2*scale);view.right=-view.left
+  view.left-=width*.085*margin/scale;view.right-=width*.085*margin/scale
+  view.top=centerY/scale;view.bottom=view.top-height/scale
+  view.position.set(0,top?200:0,top?0:200)
+  view.up.set(0,top?0:1,top?-1:0)
+  view.lookAt(0,0,0);view.updateProjectionMatrix();view.updateMatrixWorld()
+ }
+ place(topCamera,splitY-25*scale,true)
+ // Leave room below the rear view for a part aligned with the base.
+ const reach=battery?.reach()||0
+ const bottomScale=Math.min(scale,(height-bar-splitY)/128)
+ const factor=1+reach*(bottomScale/scale-1)
+ place(backCamera,splitY+38*scale*factor,false)
+ backCamera.left/=factor;backCamera.right/=factor
+ backCamera.top/=factor;backCamera.bottom/=factor
+ backCamera.updateProjectionMatrix()
+}
+function viewAt(y){
+ return pose==='lcd'&&y<splitY?topCamera:camera
+}
+function renderScene(){
+ if(pose!=='lcd'){renderer.render(scene,camera);return}
+ renderer.setScissorTest(true)
+ renderer.setScissor(0,0,width,height-splitY)
+ renderer.render(scene,backCamera)
+ renderer.setScissor(0,height-splitY,width,splitY)
+ battery?.setTopView(true,topCamera,width,height)
+ renderer.render(scene,topCamera)
+ battery?.setTopView(false,backCamera,width,height)
+ renderer.setScissorTest(false)
 }
 const directions=['RIGHT','UP','LEFT','DOWN']
 // A dial press can still turn into a drag. Confirmation, capture and switches
@@ -166,47 +222,57 @@ const directions=['RIGHT','UP','LEFT','DOWN']
 const directKeys=new Set(['MENU','QS','MODE','COLOR','DISPLAY','PLAY'])
 const keyName=name=>directions.includes(name)?'DIAL_REAR':name
 const dirAxis={UP:[1,0,0],DOWN:[-1,0,0],LEFT:[0,-1,0],RIGHT:[0,1,0]}
-const faceDisplay={MENU:'菜单 / 返回',QS:'快速设置',COLOR:'色彩',MODE:'模式',PLAY:'回放',DISPLAY:'显示',AEL:'曝光锁定',POWER:'电源',DIAL_REAR:'方向 / 确认',DIAL_TOP:'前拨轮',SHUTTER:'快门',REC:'录制',MODE_SWITCH:'拍摄切换',LENS_RELEASE:'镜头释放'}
 function resize(){
  width=canvas.clientWidth;height=canvas.clientHeight
- camera.aspect=width/height;camera.updateProjectionMatrix()
+ layoutViews()
  renderer.setSize(width,height,false)
  const freeH=height-Math.max(154,height*.215)
- const fit=Math.max(139/camera.aspect,86*height/freeH)
- dist=fit/(2*Math.tan(camera.fov*PI/360))+16
+ // CSS pixels per millimetre depend only on viewport size and user zoom.
+ orbitScale=Math.min(width/139,freeH/86)
+ orbitCamera.left=-width/(2*orbitScale);orbitCamera.right=-orbitCamera.left
+ orbitCamera.top=height/(2*orbitScale);orbitCamera.bottom=-orbitCamera.top
  dirty=true
 }
-function changeView(mode,reset=true){
+let priorView='rear',priorTilt=0
+function changeView(mode,reset=false){
+ if(mode==='lcd'&&pose!=='lcd'){
+  priorView=pose;priorTilt=tilt
+  setTilt(0)
+ }else if(mode!=='lcd'&&pose==='lcd')setTilt(priorTilt)
  pose=mode
+ camera=mode==='lcd'?backCamera:orbitCamera
  document.body.dataset.view=mode
  if(presets[mode]){
   const [a,b]=presets[mode]
   ty=a+Math.round((yaw-a)/(PI*2))*PI*2;tp=b
  }
  if(reset)targetZoom=1
- document.querySelectorAll('[data-view]').forEach(el=>el.classList.toggle('active',el.dataset.view===mode))
+ document.querySelectorAll('button[data-view]').forEach(el=>el.classList.toggle('active',el.dataset.view===mode))
  dirty=true;clearHover()
 }
 function zoomBy(ratio){
- targetZoom=clamp(targetZoom*ratio,.64,pose==='lcd'?1.3:2.55);dirty=true
+ targetZoom=clamp(targetZoom*ratio,.64,2.55);dirty=true
 }
 function updateCamera(){
- const cy=Math.cos(pitch)
- const close=Math.max(76/camera.aspect,46*height/(height-Math.max(175,height*.245)))/(2*Math.tan(camera.fov*PI/360))
- const topView=Math.sin(Math.abs(pitch))**2
- frameTarget.set(0,0,topView*21).lerp(screenCenter,focus)
- const distance=T.MathUtils.lerp(dist*(1+.23*topView),close,focus)/zoom*(showHints&&pose!=='lcd'?1.13:1)
- // The glass and the guest image are separated by 0.04 mm. Keep
- // depth precision around the body even at the farthest overview.
- camera.near=Math.max(1,distance-190)
- camera.far=distance+190
- camera.position.set(Math.sin(yaw)*cy,Math.sin(pitch),Math.cos(yaw)*cy).multiplyScalar(distance).add(frameTarget)
- camera.lookAt(frameTarget);camera.updateMatrixWorld();frameBody()
  const shadow=$('.shadow')
- const sx=height/(2*Math.tan(camera.fov*PI/360)*distance)
- const ground=height/2+sx*(27+15*cy)
+ shadow.hidden=pose==='lcd'
+ if(shadow.hidden)return
+ const cy=Math.cos(pitch)
+ const margin=battery?.margin()||0
+ const reach=(battery?.reach()||0)*(1-T.MathUtils.smoothstep(Math.abs(pitch),.4,1.15))
+ const normal=zoom*Math.min(1,(width*(1-.195*margin))/(139*orbitScale))
+ camera.zoom=T.MathUtils.lerp(normal,Math.min(normal,(height-140)/(orbitScale*132)),reach)
+ camera.position.set(Math.sin(yaw)*cy,Math.sin(pitch),Math.cos(yaw)*cy).multiplyScalar(200)
+ camera.lookAt(frameTarget);camera.updateMatrixWorld();frameBody()
+ if(margin||reach){
+  const {offsetX=0,offsetY=0}=camera.view?.enabled?camera.view:{}
+  camera.setViewOffset(width,height,offsetX-width*.085*margin,offsetY+height*.17*reach,width,height)
+ }
+ shadow.style.left=(50+margin*8.5)+'%'
+ const sx=orbitScale*camera.zoom
+ const ground=height*(.5-.17*reach)+sx*(27+15*cy)
  shadow.style.top=ground+'px';shadow.style.width=(sx*126)+'px'
- shadow.style.height=(sx*11)+'px';shadow.style.opacity=String((1-focus)*Math.max(.3,cy)*.95)
+ shadow.style.height=(sx*11)+'px';shadow.style.opacity=String(Math.max(.3,cy)*.95)
  $('#fit').textContent=Math.round(zoom*100)+'%'
 }
 function assemble(root){
@@ -218,6 +284,8 @@ function assemble(root){
    o.frustumCulled=true
    const mat=o.material
    if(mat.name.startsWith('Keys'))mat.roughness=.48
+   if(mat.name==='SH-11 polished ring')mat.envMapIntensity=1.32
+   if(mat.name==='Gloss black shutter')mat.envMapIntensity=.82
    if(mat.name.startsWith('Printed'))mat.envMapIntensity=.46
    if(mat.name==='Printed panels')mat.roughness=.69
   }
@@ -228,7 +296,7 @@ function assemble(root){
    node.traverse(piece=>{
     if(!piece.isMesh||piece.material.name.startsWith('Inlaid'))return
     const cap=piece.material=piece.material.clone()
-    cap.roughness=node.name==='POWER'?.48:.35
+    cap.roughness=node.name==='MODE_SWITCH'?.35:.48
     cap.envMapIntensity=.14
     cap.metalness=.48
     cap.color.setHex(0x111214)
@@ -243,6 +311,8 @@ function assemble(root){
     amount:0,angle:0,rot:0,trigger:0,tilt:null})
  }
  mountScreen(root)
+ lockPin=root.getObjectByName('MOUNT_PIN')
+ swing=strapMotion(root)
  model.updateMatrixWorld()
  root.traverse(o=>{
   if(!o.isMesh)return
@@ -262,82 +332,66 @@ function assemble(root){
    o.material.envMapIntensity=.09
   }
  })
+ battery=createBattery(root,sound,batteryContact,sdContact)
+ if(!sdPresent)battery.restoreSD(false)
+ if(!batteryPresent)battery.restoreRemoved()
  loaded=true;dirty=true;$('#loading').hidden=true
 }
 new GLTFLoader().load('/model.glb',g=>assemble(g.scene),e=>{
  if(e.total)$('#loading').style.setProperty('--progress',(100*e.loaded/e.total)+'%')
 },e=>{console.error(e);fail('无法载入机身模型，请检查 model.glb')})
-const hints=new Map()
-function marker(name,p){
- let dot=hints.get(name)
- if(!dot){
-  dot=document.createElement('div');dot.className='dot'
-  dot.innerHTML='<b>'+faceDisplay[name]+'</b>';$('#markers').appendChild(dot);hints.set(name,dot)
- }
- const lower=['DISPLAY','COLOR','MODE','PLAY','LENS_RELEASE'].includes(name)
- const upper=['POWER','MODE_SWITCH','REC','SHUTTER','DIAL_TOP'].includes(name)
- let dx=0,dy=0
- if(lower)dy=clamp(height-118-p.y,28,78)
- else if(upper)dy=name==='SHUTTER'?76:-83
- else dx=clamp(width-83-p.x,50,width*.136)
- dot.style.left=p.x+'px';dot.style.top=p.y+'px';dot.hidden=false
- dot.style.setProperty('--x',dx+'px')
- dot.style.setProperty('--y',dy+'px')
- dot.style.setProperty('--len',Math.abs(dx||dy)+'px')
- dot.style.setProperty('--rot',(dx?0:dy<0?-90:90)+'deg')
-}
-function positionOf(part){
- const w=part.joint.getWorldPosition(V())
- const normal=part.normal.clone().transformDirection(model.matrixWorld)
- if(normal.dot(camera.position.clone().sub(w).normalize())<.3)return null
- w.project(camera)
- return {x:(1+w.x)*.5*width,y:(1-w.y)*.5*height}
-}
-function drawHints(){
- hints.forEach(d=>d.hidden=true)
- if(!showHints || pose==='lcd')return
- Object.keys(faceDisplay).forEach(name=>{
-  const part=pieces.get(name);if(!part)return
-  const xy=positionOf(part)
-  if(!xy)return
-  if (part.normal.y && pitch<.52 || !part.normal.y && Math.abs(pitch)>1.08) return
-  if (name==='DIAL_TOP') xy.x+=width*.044
-  marker(name,xy)
- })
-}
+const inspector=createInspector(scene,renderer,()=>{dirty=true;clearHover()},topCamera)
 const powerDisplay=createPowerDisplay(lcd,screenMat,()=>dirty=true)
 let last=performance.now()
 function tick(now){
  const delta=Math.min(.1,(now-last)/1000);last=now
  function ease(a,b,k=15){
+  if(a===b)return b
+  dirty=true
   if(Math.abs(a-b)<.00007)return b
-  dirty=true;return a+(b-a)*(1-Math.exp(-k*delta))
+  return a+(b-a)*(1-Math.exp(-k*delta))
  }
  yaw=ease(yaw,ty);pitch=ease(pitch,tp);zoom=ease(zoom,targetZoom)
- focus=ease(focus,pose==='lcd'?1:0)
  for(const [n,p] of pieces){
-  const push=n==='SHUTTER'&&press?.armed?(press.over?1:.5):n==='POWER'?Number(state==='stopped'):n==='MODE_SWITCH'?Number(cine):(keyName(hold)===n||p.trigger>now?1:0)
+  const push=n==='SHUTTER'&&press?.armed?(press.over?1:.5):n==='POWER'?Number(!switchOn):n==='MODE_SWITCH'?Number(cine):(keyName(hold)===n||p.trigger>now?1:0)
   const dragging=press?.mode==='toggle'&&press.hit===n
   p.amount=dragging?press.fraction:ease(p.amount,push,p.slide?26:42);p.angle=press?.mode==='dial'&&press.d===n?p.rot-press.residual:ease(p.angle,p.rot,32)
   const j=p.joint
   j.position.copy(p.point).addScaledVector(p.slide||p.normal,p.stroke*p.amount*(p.slide?1:-1))
   j.quaternion.setFromAxisAngle(p.normal,p.angle)
-  if(p.tilt && p.amount)j.quaternion.multiply(new T.Quaternion().setFromAxisAngle(p.tilt,.048*p.amount))
+  if(p.tilt && p.amount)j.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(p.tilt,.048*p.amount))
  }
- powerDisplay.update(now,focus>=.96)
+ if(loaded){
+  // 1.05 mm of the steel pin stands proud of the mount in the STEP file.
+  lockPin.position.z=-.00110*pieces.get('LENS_RELEASE').amount
+  if(swing(delta,yaw,pitch,pose==='lcd'))dirty=true
+  if(battery.update(delta))dirty=true
+  updateCardAccess()
+ }
+ powerDisplay.update(now,pose==='lcd')
  if(dirty||press){
-  for(const child of model.children)if(child!==lcd)child.visible=focus<.96
-  document.body.classList.toggle('large',focus>.28||zoom>1.18)
+  document.body.classList.toggle('large',zoom>1.18)
+  if(pose==='lcd')layoutViews()
   if(!press?.d&&press?.mode!=='hinge')updateCamera()
-  drawHints();renderer.render(scene,camera);dirty=false
+  if(inspector.active)dirty=inspector.render(width,height)
+  else{
+   if(loaded){
+    battery.layout(camera,width,height,pose==='lcd')
+    inspector.layout(battery,camera,width,height,pose==='lcd')
+   }
+   renderScene()
+   dirty=false
+  }
  }
  requestAnimationFrame(tick)
 }
 let cine=false,deliveredCine=false
-const media=createMedia({desktop,toast,lcd,screenMat,dirty:()=>dirty=true,
+const media=createMedia({drawIcon,toast,lcd,screenMat,dirty:()=>dirty=true,
+ writeCard:file=>power(true,null,file),
  reload:async()=>{await power(true);if(state==='starting'||state==='running')transmit('p')},
  view:()=>{if(pose!=='lcd')changeView('rear')},ready:()=>state==='running'&&!transition})
 function restartBlock(){
+ if(!batteryPresent)return '请先装入电池'
  if(media.recording())return '请先结束录像'
  if(transition||press||media.busy())return '请等待当前操作完成'
 }
@@ -348,11 +402,12 @@ function fullTarget(e){
  return e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom
 }
 function startShutter(e){
- if(state==='setup')return toast('请先点击右上角「选择固件」')
  press.mode='shutter'
- if(state!=='running'||transition){toast('请等待相机启动');return}
- media.exit()
- transmit('h')
+ press.canCapture=state==='running'&&!transition
+ if(press.canCapture){
+  media.exit()
+  transmit('h')
+ }
  hold='SHUTTER';press.armed=true
  fullPress.hidden=false
  const {width:w,height:h}=fullPress.getBoundingClientRect()
@@ -370,17 +425,25 @@ function endShutter(){
  fullPress.hidden=true
  fullPress.classList.remove('over')
 }
-function mechanical(name){
+function mechanical(name,axis){
  const p=pieces.get(keyName(name));if(!p)return
  p.trigger=performance.now()+96
- if(dirAxis[name])p.tilt=V(...dirAxis[name])
+ if(dirAxis[name])p.tilt=axis||V(...dirAxis[name])
  dirty=true
+}
+// The empty bay and the parked battery share a part key. Only the
+// physical item at the left may initiate a return.
+function parkedHit(key){
+ const part=battery?.detached(key)
+ return part&&ray.intersectObject(part.object,true).length?part:null
 }
 function pointing(x,y){
  if(!loaded)return ''
- if(pose==='lcd')return 'LCD'
+ const view=viewAt(y)
  pointer.set(x/width*2-1,1-y/height*2,0)
- ray.setFromCamera(pointer,camera)
+ ray.setFromCamera(pointer,view)
+ const compartment=view!==topCamera&&battery.hit(ray)
+ if(compartment)return compartment
  // Hit volumes share the STEP pivots. Test camera-facing surfaces only.
  let best=null
  for(const [name,p] of pieces){
@@ -413,15 +476,15 @@ function pointing(x,y){
    default:hit=Math.abs(d.x)<5.6&&Math.abs(d.y)<3.35
   }
   if(!hit)continue
-  const distance=intersection.distanceTo(camera.position)
+  const distance=intersection.distanceTo(ray.ray.origin)
   if(!best||distance<best.distance)best={distance,name:result}
  }
  return best?.name||''
 }
-// Use the rendered plane (including tilt, perspective and LCD zoom), not
+// Use the rendered plane (including tilt and both projections), not
 // the larger mechanical hit volume that includes the folding bezel.
 function panelPoint(e){
- if(state!=='running'||transition||!lcd.visible||lcd.material!==screenMat||media.reviewing())return
+ if(viewAt(e.clientY)===topCamera||state!=='running'||transition||!lcd.visible||lcd.material!==screenMat||media.reviewing())return
  pointer.set(e.clientX/width*2-1,1-e.clientY/height*2,0)
  ray.setFromCamera(pointer,camera)
  const uv=ray.intersectObject(lcd,false)[0]?.uv
@@ -440,36 +503,65 @@ function lift(){
  press.mode='lifted'
 }
 function clearHover(){
- tip.style.opacity=0;hover='';canvas.style.cursor='grab'
+ tip.style.opacity=0;canvas.style.cursor=pose==='lcd'?'default':'grab'
 }
 function hint(e){
  const n=pointing(e.clientX,e.clientY)
- if(!n || n==='LCD'){clearHover();if(n==='LCD')canvas.style.cursor=panelPoint(e)?'pointer':pose==='lcd'?'zoom-out':'ns-resize';return}
+ if(!n || n==='LCD'){
+  clearHover()
+  if(n==='LCD')canvas.style.cursor=panelPoint(e)?'pointer':pose==='lcd'?'zoom-out':'ns-resize'
+  return
+ }
  canvas.style.cursor='pointer'
- tip.textContent=labels[n]
+ tip.textContent=t(labels[n])+(parkedHit(n)?' · '+t('点击查看，拖回安装'):'')
  tip.style.left=clamp(e.clientX+18,10,width-tip.offsetWidth-12)+'px'
  tip.style.top=clamp(e.clientY-42,15,height-46)+'px'
- tip.style.opacity='1';hover=n
+ tip.style.opacity='1'
 }
 let queue=Promise.resolve(),sending=false,pending=''
 async function post(path,body=''){
- const response=await fetch('/api/'+path,{method:'POST',body,headers:{'Content-Type':'text/plain'},
-  signal:AbortSignal.timeout(path==='key'||path==='touch'?1800:20000)})
+ const response=await fetch('/api/'+path,{method:'POST',body,headers:{'Content-Type':path==='sd'?'application/octet-stream':'text/plain'},
+  signal:AbortSignal.timeout(path==='sd'?60000:path==='key'||path==='touch'?1800:20000)})
  if(response.status===429)throw new Error('按键过快，请稍后再试')
- if(!response.ok&&path==='firmware'){
+ if(!response.ok&&(path==='firmware'||path==='sd'||path==='sd-contact')){
   const data=await response.json().catch(()=>null)
   throw new Error(data?.error||'无法切换固件，请检查固件状态')
  }
  if(!response.ok)throw new Error('操作未送达，请检查固件状态')
  return response
 }
-function transmit(code){
+let sdPresent=true,sdSync=0,sdPending=false,sdQueue=Promise.resolve()
+function updateCardAccess(){
+ const detached=!sdPresent&&!sdPending&&battery?.cardParked()&&state!=='setup'
+ media.cardAccess(!!detached)
+}
+function sdContact(present){
+ sdPresent=present;sdPending=true
+ updateCardAccess()
+ const id=++sdSync
+ sdQueue=sdQueue.then(async()=>{
+  try{
+   const info=await (await post('sd-contact',present?'1':'0')).json()
+   if(typeof info.sdPresent==='boolean'&&info.sdPresent!==present)throw Error('SD 卡状态未同步')
+  }catch(e){
+   if(id===sdSync){
+    sdPresent=!present
+    battery.restoreSD(sdPresent)
+    dirty=true
+   }
+   toast(e.message,3600)
+  }finally{
+   if(id===sdSync){sdPending=false;updateCardAccess()}
+  }
+ })
+}
+function transmit(code,{syncSwitch=false}={}){
  if(state==='setup')return toast('请先点击右上角「选择固件」')
  if(!['running','starting'].includes(state)||transition){toast('请先打开电源');return}
  if(pending.length>=24){toast('按键过快，请稍后再试');return}
- powerDisplay.reveal()
+ if(!syncSwitch)powerDisplay.reveal()
  pending+=code
- if(state==='starting')toast('按键已排队，等待固件启动',1400)
+ if(!syncSwitch&&state==='starting')toast('按键已排队，等待固件启动',1400)
  if(sending)return true
  // Drain in order, batching only detents already collected this turn or
  // while a request was in flight. Never replay input after a power change.
@@ -494,58 +586,141 @@ function transmit(code){
  return true
 }
 function indicate(s){
+ if(batteryPresent&&s!=='setup'&&s!=='error')switchOn=s!=='stopped'
  if(s==='error')powerDisplay.finish()
  if((!state||state==='setup')&&s==='starting')powerDisplay.start('on')
  if(s==='setup'||state==='setup'){
-  for(const id of ['power','restart','sceneInput','readImage','card'])$('#'+id).disabled=s==='setup'
+  for(const id of ['power','restart','sceneInput','readImage'])$('#'+id).disabled=s==='setup'
  }
  state=s;document.body.dataset.state=s
- $('#state').textContent=({setup:'未加载固件',starting:'正在启动',running:'运行中',stopped:'已关机',error:'连接异常'})[s]||'等待连接'
- $('#power').title=s==='stopped'||s==='error'?'开机':'关机'
+ renderStatus(s)
+ document.body.dataset.switch=switchOn?'on':'off'
  dirty=true
 }
+function renderStatus(s){
+ $('#state').textContent=t(({setup:'未加载固件',starting:'正在启动',running:'运行中',stopped:'已关机',error:'连接异常'})[s]||'等待连接')
+ if(!batteryPresent)$('#state').textContent=t('未装电池')
+ $('#restart').disabled=!batteryPresent||s==='setup'
+ $('#power').title=t(!batteryPresent?(switchOn?'电源拨杆 ON · 点击关闭':'电源拨杆 OFF · 点击开启'):s==='stopped'||s==='error'?'开机':'关机')
+}
+window.addEventListener('studio-language',()=>{
+ if(state)renderStatus(state)
+ notice.style.opacity=0
+ clearHover()
+ dirty=true
+})
 function resetScreen(){
  lastFrame=-1;lcd.visible=false;dirty=true
 }
-async function power(force,id){
+// A detached pack and an OFF switch both blank the LCD. Only the former
+// closes the worker. Serialize contact edges, including rapid reinsertion.
+function batteryContact(present){
+ batteryPresent=present
+ revision++;pending=''
+ pollRequest?.abort();clearTimeout(pollTimer)
+ if(!present){
+  lift();endShutter();media.reset();powerDisplay.finish();resetScreen()
+  deliveredCine=false
+  indicate(state==='setup'?'setup':'stopped')
+ }
+ contactQueue.push((present?'1':'0')+(switchOn?'1':'0'))
+ syncContacts()
+}
+async function syncContacts(){
+ if(transition)return
+ transition=true
+ try{
+  await Promise.all([queue,panelQueue,sdQueue])
+  while(contactQueue.length){
+   const bits=contactQueue.shift()
+   const result=await (await post('battery',bits)).json()
+   if(contactQueue.length)continue
+   if(bits==='11'&&['starting','running'].includes(result.state))powerDisplay.start('on')
+   indicate(result.state)
+   if(result.error)toast(result.error,6000)
+  }
+ }catch(e){
+  toast('电池状态同步失败，请重新装入电池')
+ }finally{
+  transition=false
+  if(contactQueue.length)syncContacts()
+  else{
+   if(batteryPresent&&switchOn&&cine!==deliveredCine&&['starting','running'].includes(state))
+    transmit(cine?'X':'Y',{syncSwitch:true})
+   poll()
+  }
+ }
+}
+async function power(force,id,sd){
+ if(!batteryPresent&&!force){
+  revision++;pollRequest?.abort();clearTimeout(pollTimer)
+  switchOn=!switchOn
+  indicate(state)
+  contactQueue.push(switchOn?'01':'00')
+  syncContacts()
+  if(switchOn)toast('装入电池后将自动开机')
+  return
+ }
  if(state==='setup')return toast('请先点击右上角「选择固件」')
  if(force){
   const reason=restartBlock()
   if(reason){
-   if(id)throw Error(reason)
+   if(id||sd)throw Error(reason)
    return toast(reason)
   }
  }
  if(transition)return
- const path=id?'firmware':force||state==='error'?'restart':state==='stopped'?'start':'stop'
+ const path=sd?'sd':id?'firmware':force||state==='error'?'restart':state==='stopped'?'start':'stop'
  const wasLive=lastFrame!==-1
  lift()
- media.reset();endShutter()
+ endShutter()
  transition=true;revision++;pending=''
  clearTimeout(pollTimer);pollRequest?.abort()
- resetScreen();indicate(path==='stop'?'stopped':'starting')
- powerDisplay.start(path==='stop'?(wasLive?'off':'dark'):'on')
+ function reset(){
+  media.reset();resetScreen();indicate(path==='stop'?'stopped':'starting')
+  powerDisplay.start(path==='stop'?(wasLive?'off':'dark'):'on')
+ }
+ if(!sd)reset()
  try{
-   await Promise.all([queue,panelQueue])
-   const r=await post(path,id)
-   if(path==='restart'||id)deliveredCine=false
-   cine=deliveredCine
+   await Promise.all([queue,panelQueue,sdQueue])
+   const r=await post(path,sd||id)
+   if(contactQueue.length)return
+   if(sd)reset()
+   if(path==='restart'||id||sd)deliveredCine=false
+   if(path!=='start'&&path!=='stop')cine=deliveredCine
    if(id)shownWarning=''
    const result=await r.json()
    indicate(result.state)
+   if(sd&&result.error)throw Error(result.error)
    if(result.error)toast(result.error,6000)
  }catch(e){
    powerDisplay.finish()
-   if(id)throw e
+   if(id||sd)throw e
    indicate('error');resetScreen();toast(e.message)
  }
- finally{transition=false;poll()}
+ finally{
+  transition=false
+  if(contactQueue.length)syncContacts()
+  else{
+   // Only the latching mode switch survives power-off. Never replay clicks.
+   if(path==='start'&&cine!==deliveredCine&&['starting','running'].includes(state))
+    transmit(cine?'X':'Y',{syncSwitch:true})
+   poll()
+  }
+ }
 }
-function action(n){
- if(state==='setup')return toast('请先点击右上角「选择固件」')
+function action(n,axis){
  if(!n)return
- mechanical(n)
- if(n==='POWER'){sound('switch');return power(false)}
+ mechanical(n,axis)
+ if(n==='POWER'){sound(switchOn?'cine':'still');return power(false)}
+ if(n==='LENS_RELEASE')return
+ if(state==='stopped'||state==='setup'||state==='error'){
+  if(n==='MODE_SWITCH'){
+   cine=!cine
+   sound(cine?'cine':'still')
+  }
+  return
+ }
  if(n==='PLAY'&&media.reviewing())media.exit()
  if(media.reviewing()&&media.navigate(n))return
  if(n==='REC'){
@@ -555,7 +730,7 @@ function action(n){
  if(media.recording()){toast('请先结束录像');return}
  if(n==='MODE_SWITCH'){
   if(transmit(cine?'Y':'X')){
-   sound('switch');cine=!cine;toast(cine?'CINE':'STILL',1100)
+   sound(cine?'still':'cine');cine=!cine;toast(cine?'CINE':'STILL',1100)
   }
   return
  }
@@ -569,6 +744,7 @@ async function poll(){
  if(transition||document.hidden||pollRequest)return
  clearTimeout(pollTimer)
  const ticket=revision,start=performance.now()
+ const cardRevision=sdSync
  const request=pollRequest=new AbortController()
  const options={cache:'no-store',signal:request.signal}
  const timeout=setTimeout(()=>request.abort(),4000)
@@ -580,6 +756,17 @@ async function poll(){
   const snapshot=r.headers.get('X-FP2-State')
   const info=snapshot?JSON.parse(snapshot):await r.json()
   if(ticket!==revision)return
+  if(cardRevision===sdSync&&!sdPending&&typeof info.sdPresent==='boolean'&&sdPresent!==info.sdPresent){
+   sdPresent=info.sdPresent;battery?.restoreSD(sdPresent);dirty=true
+  }
+  if(info.batteryPresent===false){
+   if(batteryPresent)battery?.restoreRemoved()
+   batteryPresent=false;switchOn=info.switchOn
+   indicate(info.state)
+  }else if(!batteryPresent){
+   // A stale display reply must not relight an unpowered camera.
+   return
+  }
   firmware.update(info.firmware,info.firmwareVersion)
   media.update(info)
   media.scanner(info.scanner&&info.state==='running')
@@ -615,7 +802,7 @@ document.addEventListener('visibilitychange',poll)
 const detent=PI/12
 function dialVector(e){
  pointer.set(e.clientX/width*2-1,1-e.clientY/height*2,0)
- ray.setFromCamera(pointer,camera)
+ ray.setFromCamera(pointer,press.view)
  const v=ray.ray.intersectPlane(press.plane,V())
  if(!v)return null
  v.sub(press.center)
@@ -628,6 +815,12 @@ function startDial(e){
  press.plane=new T.Plane().setFromNormalAndCoplanarPoint(p.normal.clone().transformDirection(model.matrixWorld),press.center)
  press.dead=press.d==='DIAL_TOP'?3.5:2.5
  press.prev=dialVector(e)
+ if(press.d==='DIAL_REAR'&&press.prev){
+  // The model's local X is reversed. Tilt about the tangent at the actual
+  // contact, before dial spin can rotate that axis away from the pointer.
+  press.axis=V(-press.prev.y,press.prev.x,0).normalize()
+  hold=press.hit;p.tilt=press.axis;dirty=true
+ }
  press.residual=0
 }
 function dragDial(e){
@@ -653,16 +846,33 @@ function dial(which,sign){
  sound(which==='DIAL_REAR'?'rear':'front')
  p.rot-=sign*detent
  if(media.reviewing())media.navigate(sign>0?'RIGHT':'LEFT')
- else if(!media.recording())transmit(which==='DIAL_REAR'?(sign>0?'D':'U'):(sign>0?'R':'L'))
+ else if(['running','starting'].includes(state)&&!media.recording())transmit(which==='DIAL_REAR'?(sign>0?'D':'U'):(sign>0?'R':'L'))
  dirty=true
 }
-function toggleLCD(){changeView(pose==='lcd'?'rear':'lcd')}
+function toggleLCD(){changeView(pose==='lcd'?priorView:'lcd')}
 canvas.addEventListener('pointerdown',e=>{
  if(e.button!==0||!e.isPrimary||press)return
  canvas.focus({preventScroll:true})
- const hit=pose==='lcd'?'LCD':pointing(e.clientX,e.clientY)
+ const hit=pointing(e.clientX,e.clientY)
  const d=keyName(hit)?.startsWith('DIAL_')?keyName(hit):''
- press={hit,x:e.clientX,y:e.clientY,ox:ty,oy:tp,mode:'click',id:e.pointerId,d}
+ press={hit,x:e.clientX,y:e.clientY,ox:ty,oy:tp,mode:'click',id:e.pointerId,d,view:viewAt(e.clientY)}
+ if(hit.startsWith('BATTERY_')){
+  unlock()
+  press.mode='battery'
+  press.part=parkedHit(hit)
+  if(hit==='BATTERY_SD'){
+   if(!press.part&&media.recording()){press=null;toast('请先停止录像');return}
+   if(!press.part)press.cardDown=battery.pressCard()
+   dirty=true
+  }
+  if(hit==='BATTERY_LOCK'){
+   press.slide=battery.projectSlide(press.view,width,height)
+   press.start=battery.fraction()
+  }
+  canvas.setPointerCapture(e.pointerId)
+  clearHover()
+  return
+ }
  const xy=hit==='LCD'&&panelPoint(e)
  if(xy){
   press.mode='touch'
@@ -680,19 +890,18 @@ canvas.addEventListener('pointerdown',e=>{
   press.direction=path.length()>5?path.clone().normalize():V(0,-1,0)
   press.distance=clamp(path.length(),height*.29,height*.42)
  }
- if(hit&&hit!=='LCD')unlock()
+ if(hit)unlock()
  if(d)startDial(e)
  else if(hit&&hit!=='LCD'&&!pieces.get(hit)?.slide){
-  press.downAt=performance.now()
-  sound('down')
+  press.releaseSound=buttonSound(hit)
  }
  if(hit==='POWER'||hit==='MODE_SWITCH'){
   const part=pieces.get(hit)
-  const project=point=>model.localToWorld(point).project(camera).multiply(V(width/2,-height/2,0))
+  const project=point=>model.localToWorld(point).project(press.view).multiply(V(width/2,-height/2,0))
   const path=project(part.point.clone().addScaledVector(part.slide,part.stroke)).sub(project(part.point.clone()))
   press.direction=path.clone().normalize()
   press.distance=Math.max(12,path.length())
-  press.start=Number(hit==='POWER'?state==='stopped':cine)
+  press.start=Number(hit==='POWER'?!switchOn:cine)
   press.fraction=press.start
  }
  canvas.setPointerCapture(e.pointerId)
@@ -722,7 +931,19 @@ canvas.addEventListener('pointermove',e=>{
   return
  }
  const dx=e.clientX-press.x,dy=e.clientY-press.y
- if(pose==='lcd')return
+ if(press.mode==='battery'){
+  if(Math.hypot(dx,dy)>4)press.moved=true
+  if(press.moved&&press.part){
+   movePart(press,e)
+   dirty=true
+  }
+  if(press.moved&&press.slide){
+   const {x,y}=press.slide
+   battery.drag(press.start+(dx*x+dy*y)/Math.max(1,x*x+y*y))
+   dirty=true
+  }
+  return
+ }
  if(press.mode==='shutter'){
   if(press.armed){
    press.over=fullTarget(e)
@@ -732,6 +953,9 @@ canvas.addEventListener('pointermove',e=>{
   return
  }
  if(press.mode==='click'&&Math.hypot(dx,dy)>5){
+  if(pose==='lcd'&&!press.d&&!pieces.get(press.hit)?.slide){
+   press.mode='cancel';hold='';return
+  }
   press.mode=press.d?'dial':press.hit==='LCD'?'hinge':(['POWER','MODE_SWITCH'].includes(press.hit)?'toggle':'orbit')
   hold=''
   if(press.mode==='orbit'){
@@ -741,7 +965,7 @@ canvas.addEventListener('pointermove',e=>{
  }
  if(press.mode==='hinge'){
   const distance=dx*press.direction.x+dy*press.direction.y
-  setTilt(press.start+distance/press.distance*PI/2)
+  moveScreen(press.start+distance/press.distance*PI/2)
   canvas.style.cursor='grabbing'
  }
  if(press.mode==='toggle'){
@@ -758,6 +982,14 @@ canvas.addEventListener('pointermove',e=>{
   tp=clamp(press.oy+dy*4.2/Math.min(width,height),-PI/2+.002,PI/2-.002)
  }
 })
+function movePart(p,e){
+ const {clientX:x,clientY:y}=e
+ const view=viewAt(y)
+ pointer.set(x/width*2-1,1-y/height*2)
+ ray.setFromCamera(pointer,view)
+ battery.movePart(p.part,x,y,ray.ray,pose==='lcd')
+ canvas.style.cursor=battery.aligned()?'grabbing':'move'
+}
 function release(e){
  if(!press||press.id!==e.pointerId)return
  lift()
@@ -767,12 +999,28 @@ function release(e){
  endShutter()
  press=null;hold=''
  if(canvas.hasPointerCapture(e.pointerId))canvas.releasePointerCapture(e.pointerId)
- if(commit){sound('down');mechanical('SHUTTER');media.capture(cine||media.recording())}
+ if(p.mode==='battery'){
+  if(p.part){
+   const commit=e.type==='pointerup'
+   if(p.moved){
+    if(commit)movePart(p,e)
+    battery.finishDrag(commit)
+   }else if(commit)inspector.open(p.hit)
+  }
+  else if(p.cardDown)battery.releaseCard(!p.moved&&e.type==='pointerup')
+  else if(p.moved&&p.slide)battery.release(e.type==='pointerup')
+  else if(!p.moved&&e.type==='pointerup')battery.activate(p.hit)
+  dirty=true;clearHover();return
+ }
+ if(commit){
+  mechanical('SHUTTER')
+  if(p.canCapture&&state==='running'&&!transition)media.capture(cine||media.recording())
+ }
  const switched=p.mode==='toggle'&&Number(p.fraction>=.5)!==p.start
- if(p.downAt!=null)sound('up',Math.max(0,.046-(performance.now()-p.downAt)/1000))
+ p.releaseSound?.(commit)
  if(e.type==='pointerup'&&p.hit&&(p.mode==='click'||switched)){
-  if(directions.includes(p.hit)){sound('down');sound('up',.046)}
-  action(p.hit)
+  if(directions.includes(p.hit))buttonSound('direction')()
+  action(p.hit,p.axis)
  }
  dirty=true
  clearHover()
@@ -782,49 +1030,50 @@ canvas.addEventListener('pointerleave',clearHover)
 canvas.addEventListener('dblclick',e=>{
  const hit=pointing(e.clientX,e.clientY)
  if(hit==='LCD'&&panelPoint(e))return
- if(hit==='LCD'||pose==='lcd')toggleLCD()
+ if(hit==='LCD')toggleLCD()
+ else if(pose==='lcd')return
  else if(!hit)changeView('rear')
 })
 canvas.addEventListener('wheel',e=>{
  e.preventDefault()
- if(pose==='lcd'||press)return
+ if(press)return
  const n=keyName(pointing(e.clientX,e.clientY))
  const d=Math.abs(e.deltaY)>Math.abs(e.deltaX)?e.deltaY:e.deltaX
+ if(parkedHit(n)){
+  if(d<0)inspector.open(n)
+  return
+ }
  if(n?.startsWith('DIAL_')&&!e.ctrlKey){
   if(performance.now()-wheelAt>72&&Math.abs(d)>1){unlock();dial(n,Math.sign(d));wheelAt=performance.now()}
- }else{zoomBy(Math.exp(-d*(e.ctrlKey?.018:.0022)));clearHover()}
+ }else if(pose!=='lcd'){zoomBy(Math.exp(-d*(e.ctrlKey?.018:.0022)));clearHover()}
 },{passive:false})
-function guide(){
- showHints=!showHints
- $('#guide').setAttribute('aria-pressed',showHints)
- dirty=true;clearHover()
-}
+canvas.addEventListener('gesturestart',e=>{
+ if(press)return
+ const key=pointing(e.clientX,e.clientY)
+ if(parkedHit(key)&&inspector.open(key))e.preventDefault()
+})
 function help(){dialog.open?dialog.close():dialog.showModal()}
 $('#fullscreen').onclick=()=>{
  if(desktop)desktop.postMessage('fullscreen')
  else if(document.fullscreenElement)document.exitFullscreen()
  else document.documentElement.requestFullscreen()
 }
-document.querySelectorAll('[data-key]').forEach(el=>{
- const key=el.dataset.key
- const activate=()=>{unlock();sound('down');sound('up',.046);action(key)}
- if(key!=='OK')el.onpointerdown=e=>{
-  if(e.button===0&&e.isPrimary)activate()
- }
- // Keyboard and assistive activations have no preceding pointer press.
- el.onclick=e=>{if(key==='OK'||e.detail===0)activate()}
-})
-$('#guide').onclick=guide
 $('#help').onclick=help;$('#dismiss').onclick=help
 dialog.addEventListener('click',e=>{const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close()})
-$('#power').onclick=()=>{unlock();sound('switch');power(false)}
+$('#power').onclick=()=>{unlock();sound(switchOn?'cine':'still');power(false)}
 $('#restart').onclick=()=>power(true)
 $('#plus').onclick=()=>zoomBy(1.15)
 $('#minus').onclick=()=>zoomBy(1/1.15)
-$('#fit').onclick=()=>changeView(pose==='free'?'rear':pose)
-document.querySelectorAll('[data-view]').forEach(el=>el.onclick=()=>changeView(el.dataset.view==='lcd'&&pose==='lcd'?'rear':el.dataset.view))
-window.addEventListener('resize',resize)
-window.addEventListener('blur',()=>{lift();press=null;hold='';endShutter();clearHover();dirty=true})
+$('#fit').onclick=()=>changeView(pose==='free'?'rear':pose,true)
+document.querySelectorAll('button[data-view]').forEach(el=>el.onclick=()=>el.dataset.view==='lcd'?toggleLCD():changeView(el.dataset.view))
+new ResizeObserver(resize).observe(canvas)
+window.addEventListener('blur',()=>{
+ if(press?.mode==='battery'){
+  if(press.part)battery.finishDrag(false)
+  battery.releaseCard(false);battery.release(false)
+ }
+ lift();press=null;hold='';endShutter();clearHover();dirty=true
+})
 resize()
 requestAnimationFrame(tick)
 poll()

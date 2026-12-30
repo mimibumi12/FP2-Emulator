@@ -1,48 +1,76 @@
-// Short contact impulses and damped casing resonances. All sounds are local.
-const profiles={
- down:  [720, .006, .32, .004, .32],
- up:    [1060,.004, .19, .003, .22],
- switch:[495, .009, .39, .017, .68],
- rear:  [1510,.003, .17, .002, .32],
- front: [1220,.004, .19, .003, .36]
+// FP2 recordings with light rumble filtering. Long slots let the switch and LCD latch decay.
+// Buttons have consecutive press/release slots for each take.
+const slotSeconds=.192
+const takes={
+ front:[0,1,2,3,4,5,6,7,8,9],rear:[10,11,12,13,14,15,16],
+ cine:[17,18],still:[19,78],
+ SHUTTER:[20,22,24],REC:[26,28,30],AEL:[32,34,81],QS:[36,38,40,42],
+ direction:[44,46],OK:[48,50],MENU:[52,54,89],MODE:[56,58,83],
+ COLOR:[60,62,85],DISPLAY:[64,79],PLAY:[66,68,87],
+ LENS_RELEASE:[70],unlatch:[72,73,74],latch:[75,76,77],
+ batteryUnlock:[91,92,93],batteryOpen:[94],batteryClose:[95,96],
+ batteryLock:[97,98],batteryEject:[99],batteryInsert:[100,101,102],
+ sdPress:[103,104,105],sdPop:[106,107,108],sdPush:[109,110,111],sdLatch:[112,113,114]
 }
-let ctx,nextTick=0
-const buffers=new Map()
+const next=new Map()
+function take(name){
+ const choices=takes[name]||takes.QS
+ const index=next.get(name)||0
+ next.set(name,(index+1)%choices.length)
+ return choices[index]
+}
+
+let ctx,bank,nextTick=0
+const recording=fetch('/controls.wav').then(r=>r.ok?r.arrayBuffer():null).catch(()=>null)
 export function unlock(){
  try{
-  ctx??=new AudioContext({latencyHint:'interactive'})
+  if(!ctx){
+   ctx=new AudioContext({latencyHint:'interactive'})
+   bank=recording.then(data=>data&&ctx.decodeAudioData(data)).catch(()=>null)
+  }
   if(ctx.state!=='running')ctx.resume().catch(()=>{})
  }catch{/* The controls still work with audio disabled. */}
 }
-function impact(name){
- if(buffers.has(name))return buffers.get(name)
- const [freq,decay,level,gap,rebound]=profiles[name]
- const sr=ctx.sampleRate
- const buf=ctx.createBuffer(1,Math.ceil(sr*(gap+7*decay)),sr)
- const samples=buf.getChannelData(0)
- for(const [offset,gain] of [[0,level],[gap,level*rebound]]){
-  for(let i=Math.round(offset*sr);i<samples.length;i++){
-   const t=i/sr-offset
-   const w=t*freq*2*Math.PI
-   const strike=(Math.random()*2-1)*Math.exp(-t/.0013)
-   const shell=.50*Math.sin(w)+.24*Math.sin(w*2.73)+.14*Math.sin(w*4.19)
-   samples[i]+=gain*(.78*strike+shell*Math.exp(-t/decay))
+
+function play(index,earliest=0,level=1,dial=false){
+ if(!bank)return
+ return bank.then(buffer=>{
+  if(!buffer||ctx.state==='closed')return
+  const source=ctx.createBufferSource()
+  source.buffer=buffer
+  if(level===1)source.connect(ctx.destination)
+  else{
+   const volume=ctx.createGain()
+   volume.gain.value=level
+   source.connect(volume).connect(ctx.destination)
   }
- }
- buffers.set(name,buf)
- return buf
+  let when=Math.max(ctx.currentTime,earliest)
+  if(dial){
+   // Coalesced mouse events can cross several detents in one frame.
+   when=Math.max(when,nextTick)
+   nextTick=when+.014
+  }
+  source.start(when,index*slotSeconds,slotSeconds)
+  return when
+ })
 }
-export function sound(name,delay=0){
- if(!ctx||ctx.state==='closed')return
- const source=ctx.createBufferSource()
- source.buffer=impact(name)
- source.playbackRate.value=.965+Math.random()*.07
- source.connect(ctx.destination)
- let when=ctx.currentTime+delay
- if(name==='front'||name==='rear'){
-  // Coalesced mouse events can cross several detents in one frame.
-  when=Math.max(when,nextTick)
-  nextTick=when+.014
+
+export function sound(name){
+ play(take(name),0,1,name==='front'||name==='rear')
+}
+
+export function buttonSound(name){
+ const index=take(name)
+ const level=name==='direction' ? 10**(-3/20) : 1
+ // The recording has one distinct shutter contact. Use a softer copy
+ // for half-press and reserve the full level for the committed gesture.
+ const down=play(index,0,name==='SHUTTER' ? .32 : level)
+ return async(full=false)=>{
+  // The first tap may finish before decoding. Preserve the mechanical
+  // gap on the audio clock, even if both events were queued together.
+  const start=await down
+  if(start==null)return
+  const contact=full?await play(index,start+.046):start
+  play(index+1,contact+.046,level)
  }
- source.start(when)
 }

@@ -20,8 +20,11 @@ def check(home, runtime, executable):
     # A first 1002 scanout can precede publication of the scene. Require
     # the composited reference chart, with or without the blinking ISO.
     chart=('861fc6e418','8dc23a6917')
-    # Counter differs on a real mounted card with the upgrade payload.
+    # A Studio camera with the larger card saturates the guest's remaining
+    # shot counter at 9999, both on native and disposable SD backings.
     camera_chart=('7572bfafb8','4b8c059eb4')
+    if 'STUDIO_140 = True' in (runtime/'launcher.py').read_text():
+        camera_chart=chart=('414d712cd6','9897f25544')
     profile=home/'Library/Application Support/FP2 Studio/1002'
     source=home/'自定义测试版'/'segments'
     source.mkdir(parents=True)
@@ -58,7 +61,7 @@ def check(home, runtime, executable):
             assert line.startswith(b'FP2_IMPORT='),line
             return json.loads(line[11:])
         serial=0
-        def wait(active,menu=False,icons=False):
+        def wait(active,menu=None,icons=False):
             nonlocal serial
             end=time.monotonic()+40
             h=''
@@ -74,7 +77,9 @@ def check(home, runtime, executable):
                         if h=='2dd81af251':return h,pixels
                         continue
                     expected_chart=camera_chart if info.get('nativeStill') else chart
-                    if menu and (h in expected_chart or h in ('d9a7ea3a96','e1f7d38f19','35fc00bfd3')):continue
+                    # The SD counter and blinking ISO also produce intermediate
+                    # frames. Wait for the exact menu rather than any non-chart.
+                    if menu and h!=menu:continue
                     if not menu and h not in expected_chart:continue
                     print(active[:8], 'MENU' if menu else 'boot',h,flush=True)
                     return h,pixels
@@ -112,7 +117,7 @@ def check(home, runtime, executable):
         expected_camera=camera_chart if request('state').get('nativeStill') else chart
         assert wait('builtin')[0] in expected_camera
         request('key',b'm',204)
-        h,stock=wait('builtin',True)
+        h,stock=wait('builtin','07575be14c')
         assert h=='07575be14c'
         if request('state').get('nativeStill'):
             # Return to live view before leaving the persistent camera.
@@ -126,7 +131,7 @@ def check(home, runtime, executable):
         assert switched['state']=='starting' and switched['firmware']==target
         assert wait(target)[0] in chart
         request('key',b'm',204)
-        h,changed=wait(target,True)
+        h,changed=wait(target,'9372e83486')
         if '--capture' in sys.argv:
             import PIL.Image
             for label,frame in [('builtin',stock),('custom',changed)]:
@@ -139,12 +144,9 @@ def check(home, runtime, executable):
         request('key',b'h',204)
         wait(target)
         request('key',b'm',204)
-        assert wait(target,True)[1]==changed
+        assert wait(target,'9372e83486')[1]==changed
         request('key',b'lddoouro',204)
-        deadline=time.monotonic()+10
-        while time.monotonic()<deadline:
-            if wait(target,True)[0]=='1b1a38c505':break
-        else:raise AssertionError('language selection')
+        wait(target,'1b1a38c505')
         # Flip a literal in a private copy of the first 3004 stream. The
         # change is visible only if 1002 reads the new eMMC icon bytes.
         icons=home/'3004'
@@ -171,7 +173,7 @@ def check(home, runtime, executable):
         assert (profile/'Profiles'/target/'fp2-1002.settings').is_file()
         wait('builtin')
         request('key',b'm',204)
-        assert wait('builtin',True)[1]==stock
+        assert wait('builtin','07575be14c')[1]==stock
         print('Custom menu, private settings and stock recovery OK',flush=True)
         if request('state').get('nativeStill'):
             request('key',b'h',204)

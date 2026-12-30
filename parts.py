@@ -1,6 +1,9 @@
 """Retain the textured FP2 body and assemble the two original CAD poses at 45 degrees."""
 import tilt
 import markings
+import ports
+import fasteners
+import surface_finish
 from pathlib import Path
 import json
 import hashlib
@@ -23,7 +26,7 @@ PARTS = {
     'AEL': ([(4827,4835)], [47.38,27.15,21.35], BACK,.45),
     'OK': ([(0,5),(5437,5441)], [54.65,-.05,22.305], BACK,.55),
     'DIAL_REAR': ([(6,159),(4847,5436)], [54.65,-.05,22], BACK,.38),
-    'DIAL_TOP': ([(2159,3174),(3181,3352)], [48.9,35,-4.1], TOP,0),
+    'DIAL_TOP': ([(2160,3174),(3181,3351)], [48.9,35,-4.1], TOP,0),
     'SHUTTER': ([(3175,3180)], [48.9,35.9,-4.1], TOP,.67),
     'REC': ([(4324,4328)], [28.4,35,-6.8], TOP,.5),
     'POWER': ([(4346,4573)], [-29.2,35.7,-4], TOP,2.0),
@@ -84,11 +87,10 @@ def sockets(mesh):
     positions=[];normals=[];faces=[]
     base=0
     for name,(spans,center,axis,stroke) in PARTS.items():
-        if name in ('POWER','MODE_SWITCH'):continue  # separate slide wells
+        if name in ('POWER','MODE_SWITCH','DIAL_TOP'):continue  # dedicated wells and dial seat
         # Include the centre in a dial's envelope to get just its outer
         # rim. The independently moving centre receives its own pocket.
-        inner={'DIAL_REAR':'OK','DIAL_TOP':'SHUTTER'}.get(name)
-        if inner:spans=spans+PARTS[inner][0]
+        if name=='DIAL_REAR':spans=spans+PARTS['OK'][0]
         selected=t[tilt.in_ranges(i,spans)]
         indices,tri=np.unique(selected,return_inverse=True)
         verts,remap=np.unique(v[indices].round(6),axis=0,return_inverse=True)
@@ -160,6 +162,22 @@ def main():
     # Replace the cut-out floor faces, keeping the original vertical walls.
     lookup[4340:4346]=255
     lookup[4587:4592]=255
+    # Rigid outer parts follow their own hinges, outside key travel.
+    detached={}
+    for name,ranges in {
+        'BATTERY_DOOR':[(1392,1417),(1433,1446),(1449,1522),(1559,1599),(1621,1625)],
+        'BATTERY_LOCK':[(1524,1558)],
+        'MOUNT_PIN':[(3881,3885)],
+    }.items():
+        select=tilt.in_ranges(np.arange(len(lookup)),ranges)
+        assert not lookup[select].any()
+        detached[name]=len(groups)
+        lookup[select]=len(groups)
+        groups.append([])
+    lookup[1523]=255  # closed-lock floor, rebuilt with the moving door
+    lookup[3884]=255  # replace flat pin top with a recessed enamel centre
+    port_groups=ports.prepare(lookup,groups)
+
     data=bytearray()
     doc={k:v for k,v in g.items() if k not in ('accessors','bufferViews','buffers','meshes','nodes','images')}
     doc.update(accessors=[],bufferViews=[],meshes=[],nodes=[dict(name='SIGMA FP2',children=[])],images=[])
@@ -169,10 +187,12 @@ def main():
         record=dict(buffer=0,byteOffset=len(data),byteLength=len(raw),**extra)
         data.extend(raw);data.extend(bytes(-len(data)%4))
         return add('bufferViews',record)
+    # The two procedural maps are inserted after the printed shell is defined.
     for im in g['images']:
         src=g['bufferViews'][im['bufferView']]
         start=src['byteOffset']
-        add('images',{**im,'bufferView':view(b[start:start+src['byteLength']])})
+        image=view(b[start:start+src['byteLength']]) if len(doc['images'])>=2 else None
+        add('images',{**im,'bufferView':image})
     def write_attr(buf,index=False,pos=False):
         arr=np.ascontiguousarray(buf)
         if index:arr=arr.astype('<u2' if arr.max()<65535 else '<u4')
@@ -189,6 +209,26 @@ def main():
         pbrMetallicRoughness=dict(baseColorTexture=dict(index=print_tex),roughnessFactor=.56,metallicFactor=.18))
     caps=add('materials',dict(name='Printed keys',pbrMetallicRoughness=dict(
         baseColorTexture=dict(index=print_tex),roughnessFactor=.36,metallicFactor=.12)))
+    for j,image in enumerate(surface_finish.finishes(doc['materials'])):
+        doc['images'][j]['bufferView']=view(image)
+    def material(name,color,rough,metal=0.,grain=0.):
+        c=np.array(color)/255
+        linear=np.where(c<.04045,c/12.92,((c+.055)/1.055)**2.4)
+        mt=dict(name=name,pbrMetallicRoughness=dict(
+            baseColorFactor=[*linear.tolist(),1],roughnessFactor=rough,metallicFactor=metal))
+        if grain:mt['normalTexture']=dict(index=0,scale=grain)
+        return add('materials',mt)
+
+    def detail(mt,v,n,f,tint=None):
+        fields=dict(POSITION=write_attr(((v-CENTER)*SCALE).astype('<f4'),pos=True),
+                    NORMAL=write_attr((n*np.sign(SCALE)).astype('<f4')))
+        if tint is not None:fields['COLOR_0']=write_attr(tint.astype('<f4'))
+        return dict(material=mt,attributes=fields,indices=write_attr(f.ravel(),True))
+
+    rubber=material('Moulded elastomer',[33,34,36],.74,.015,.60)
+    ring=material('SH-11 polished ring',[222,224,225],.095,.96,.045)
+    shutter=material('Gloss black shutter',[17,18,20],.14,.44)
+    satin=material('SH-11 satin screw',[217,210,193],.55,.67,.088)
 
     def split(p,labels,tris=None):
         if tris is None:tris=triangles(p)
@@ -198,7 +238,19 @@ def main():
             used,index=np.unique(sel,return_inverse=True)
             assert np.array_equal(used[index],sel)
             attrs=p['attributes']
+            if group in (port_groups['BasePad'],port_groups['ConnectorBoots']):
+                xyz,normal=[attr(g,b,attrs[k])[used] for k in ('POSITION','NORMAL')]
+                groups[group].append(switch_coat(xyz,normal,index.reshape(-1,3)))
+                continue
+            if group in (list(PARTS).index('FOCUS')+1,detached['BATTERY_LOCK']):
+                xyz,normal=[attr(g,b,attrs[k])[used] for k in ('POSITION','NORMAL')]
+                rest=switch_coat(xyz,normal,index.reshape(-1,3))
+                if group!=detached['BATTERY_LOCK']:rest['material']=rubber
+                groups[group].append(rest)
+                continue
             material=p['material']
+            if group==list(PARTS).index('SHUTTER')+1:
+                material=shutter
             if group==list(PARTS).index('DIAL_TOP')+1 and material==0:
                 # All knurled faces belong to the same anodised ring.
                 material=2
@@ -222,7 +274,7 @@ def main():
             if group==list(PARTS).index('MODE_SWITCH')+1 and material==10:
                 material=4
             groups[group].append(dict(material=material,attributes=fields,indices=write_attr(index,True)))
-    def switch_coat(xyz,normal,tri):
+    def switch_coat(xyz,normal,tri,mt=0,repeat=16,tint=None):
         # Same CAD-space UVs as the printed top. Project vertical walls
         # separately so the 16 mm grain doesn't smear down the sides.
         axis=np.abs(normal[tri].mean(axis=1)).argmax(axis=1)
@@ -232,7 +284,7 @@ def main():
         u=np.array([[0,0,-1],[-1,0,0],[-1,0,0]])[axis]
         v=np.array([[0,-1,0],[0,0,1],[0,-1,0]])[axis]
         coords=xyz/SCALE+CENTER
-        uv=np.column_stack([(coords*d*np.sign(SCALE)).sum(1) for d in (u,v)])/16
+        uv=np.column_stack([(coords*d*np.sign(SCALE)).sum(1) for d in (u,v)])/repeat
         tangent=u-normal*(u*normal).sum(1)[:,None]
         tangent/=np.linalg.norm(tangent,axis=1,keepdims=True)
         sign=np.sign((np.cross(normal,tangent)*v).sum(1))
@@ -240,7 +292,13 @@ def main():
         fields=dict(POSITION=write_attr(xyz,pos=True),NORMAL=write_attr(normal),
                     TEXCOORD_0=write_attr(uv.astype('<f4')),
                     TANGENT=write_attr(np.column_stack([tangent,sign]).astype('<f4')))
-        return dict(material=0,attributes=fields,indices=write_attr(index.ravel(),True))
+        if tint is not None:fields['COLOR_0']=write_attr(tint[source].astype('<f4'))
+        return dict(material=mt,attributes=fields,indices=write_attr(index.ravel(),True))
+
+    def lug_finish(mt,v,n,tri,tint=None):
+        xyz=((v-CENTER)*SCALE).astype('<f4')
+        normal=(n*np.sign(SCALE)).astype('<f4')
+        return switch_coat(xyz,normal,tri,mt,10 if mt==ring else 7,tint)
 
     cursor=0
     for p in primitives:
@@ -269,7 +327,32 @@ def main():
             fields=dict(POSITION=write_attr(xyz[j],pos=True),NORMAL=write_attr(normal[j]),
                         TEXCOORD_0=write_attr(uv.astype('<f4')),TANGENT=write_attr(tangent[j].astype('<f4')))
             groups[0].append(dict(material=0,attributes=fields,indices=write_attr(index,True)))
-        rims=np.isin(ids_here,SWITCH_RIMS)
+        grip=np.isin(ids_here,surface_finish.GRIP)
+        if grip.any():
+            assert not lookup[ids_here[grip]].any()
+            tri=triangles(p)[grip]
+            used,index=np.unique(tri.ravel(),return_inverse=True)
+            xyz,normal=[attr(g,b,p['attributes'][field])[used] for field in ('POSITION','NORMAL')]
+            face=np.empty(len(used),int)
+            face[index]=ids_here[grip].repeat(3)
+            cad,nor,uv,tangent,sign,index=surface_finish.relief(
+                xyz/SCALE+CENTER,normal*np.sign(SCALE),index.reshape(-1,3),face)
+            xyz=((cad-CENTER)*SCALE).astype('<f4')
+            normal=(nor*np.sign(SCALE)).astype('<f4')
+            fields=dict(POSITION=write_attr(xyz,pos=True),NORMAL=write_attr(normal),
+                        TEXCOORD_0=write_attr(uv.astype('<f4')),
+                        TANGENT=write_attr(np.c_[tangent*np.sign(SCALE),sign].astype('<f4')))
+            groups[0].append(dict(material=1,attributes=fields,indices=write_attr(index,True)))
+        seat=np.isin(ids_here,surface_finish.DIAL_SEAT)
+        if seat.any():
+            # The asymmetric lower lip is fixed to the body. Overlap the
+            # turning bevel by 35 um to cover polygon chord error at any angle.
+            used,index=np.unique(triangles(p)[seat].ravel(),return_inverse=True)
+            xyz,normal=[attr(g,b,p['attributes'][field])[used] for field in ('POSITION','NORMAL')]
+            xyz[xyz[:,1]>.03065,1]+=.000035
+            fields=dict(POSITION=write_attr(xyz,pos=True),NORMAL=write_attr(normal))
+            groups[0].append(dict(material=2,attributes=fields,indices=write_attr(index,True)))
+        rims=np.isin(ids_here,SWITCH_RIMS+surface_finish.INDICATOR_RECESSES)
         if rims.any():
             assert p['material']==2 and not lookup[ids_here[rims]].any()
             xyz,normal=[attr(g,b,p['attributes'][k]) for k in ('POSITION','NORMAL')]
@@ -279,7 +362,14 @@ def main():
             assert p['material']==0 and not lookup[ids_here[trim]].any()
             attrs={name:p['attributes'][name] for name in ('POSITION','NORMAL')}
             split(dict(p,material=2,attributes=attrs),lookup[ids_here[trim]],triangles(p)[trim])
-        mask=rims|trim|np.isin(ids_here,REC_WELL+REC_FLOOR+MOUNT_COLLAR)
+        # The oval rubber insert travels with the door, including its return.
+        insert=np.isin(ids_here,[1491,1492,1493,1503,1504])
+        if insert.any():
+            xyz,normal=[attr(g,b,p['attributes'][k]) for k in ('POSITION','NORMAL')]
+            pad=switch_coat(xyz,normal,triangles(p)[insert])
+            pad['material']=rubber
+            groups[detached['BATTERY_DOOR']].append(pad)
+        mask=insert|rims|trim|grip|seat|np.isin(ids_here,REC_WELL+REC_FLOOR+MOUNT_COLLAR)
         if mask.any():
             split(p,lookup[ids_here[~mask]],triangles(p)[~mask])
             cursor+=count
@@ -302,18 +392,53 @@ def main():
     fields={'POSITION':write_attr(((pts-CENTER)*SCALE).astype('<f4'),pos=True),
             'NORMAL':write_attr((norm*np.sign(SCALE)).astype('<f4'))}
     groups[0].append(dict(material=3,attributes=fields,indices=write_attr(tri.ravel(),True)))
+    # Preserve the STEP shaft and chamfer. The front photo shows the red
+    # enamel seated inside a metal annulus, not covering the entire pin.
+    pin=groups[detached['MOUNT_PIN']]
+    for primitive in pin:
+        primitive['material']=7
+    edge=m['v'][np.unique(m['t'][ids==3884])]
+    center=edge.mean(0)
+    edge=edge[np.argsort(np.arctan2(edge[:,1]-center[1],edge[:,0]-center[0]))]
+    n=len(edge)
+    a=np.arange(n);b1=np.roll(a,-1)
+    def rim(radius,z):
+        return center+(edge-center)*(radius/1.15)+[0,0,z]
+    def pin_surface(points,tri,mat):
+        normal=np.tile([0,0,1],(len(points),1)).astype('<f4')
+        fields=dict(POSITION=write_attr(((points-CENTER)*SCALE).astype('<f4'),pos=True),
+                    NORMAL=write_attr(normal))
+        pin.append(dict(material=mat,attributes=fields,indices=write_attr(tri.ravel(),True)))
+    for outer,inner,mat in [(edge,rim(.70,0),7),(rim(.70,0),rim(.61,.045),6)]:
+        pin_surface(np.vstack([outer,inner]),np.vstack([np.c_[a,a+n,b1],np.c_[b1,a+n,b1+n]]),mat)
+    pin_surface(np.vstack([rim(.61,.045),center+[0,0,.045]]),np.c_[a,np.full(n,n),b1],10)
     node('FP2 Body',groups[0])
+    heads=[fasteners.cross_head(m['v'][np.unique(m['t'][ids==face])]) for face in (1666,4002,4715)]
+    ports.emit(doc,groups,port_groups,node,write_attr,data,material,detail,rubber,heads)
+    for name,k in detached.items():
+        node(name,groups[k])
     for k,(name,(ranges,center,axis,travel)) in enumerate(PARTS.items(),1):
         extras=dict(pivot=((center-CENTER)*SCALE).round(9).tolist(),axis=axis,travel=travel/1000)
         if name=='POWER':extras.update(slideAxis=[0,0,-1])
         if name=='MODE_SWITCH':extras.update(slideAxis=[1,0,0])
         node(name,groups[k],extras=extras)
         print(name,extras['pivot'],len(groups[k]))
-    for lug in g['meshes'][1:]:
-        groups.append([])
+    # The slotted plate rotates about the side screw; neither the screw
+    # nor its black collar rotates. Their axes come from work/lugs.py.
+    for lug,center in zip(g['meshes'][1:],([-41.3,0,-8.5],[71.8,25,13.9]),strict=True):
+        groups.extend([[],[]])
         for p in lug['primitives']:
-            split(p,np.full(len(triangles(p)),len(groups)-1,dtype=int))
-        node(lug['name'],groups[-1])
+            if p['material']==6:
+                groups[-2].append(lug_finish(satin,*fasteners.coin_head(center)))
+                continue
+            if p['material']==7:
+                points,normals=[attr(g,b,p['attributes'][k]) for k in ('POSITION','NORMAL')]
+                points,normals=fasteners.strap_plate(points/SCALE+CENTER,normals*np.sign(SCALE),center)
+                groups[-1].append(lug_finish(ring,points,normals,triangles(p)))
+                continue
+            split(p,np.full(len(triangles(p)),len(groups)-2,dtype=int))
+        node(lug['name'],groups[-2])
+        node(lug['name']+' plate',groups[-1],extras=dict(axle=((center-CENTER)*SCALE).tolist()))
     for name,mat,pts,norm,tri,uv,pivot,axis in tilt.rear():
         if name=='LCD frame':
             pts,norm,tri,uv,tangent=tilt.frame_grain(pts,norm,tri,np.sign(SCALE))
