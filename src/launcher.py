@@ -7,8 +7,7 @@ import json
 from pathlib import Path
 from bridge import build_server
 
-# Both branches use the same firmware-driven controls. Only a dedicated
-# local build carries a ready-to-mount SD image.
+# Only dedicated lab packages ship an experimental SD update.
 NATIVE_EDITION = False
 STUDIO_140 = False
 
@@ -27,10 +26,12 @@ def main():
     elif lab:
         profile = profile/('UpdateLab3290' if fixture else 'UpdateLab')
     server = build_server(profile,chart=True)
-    if STUDIO_140:
+    local = sys.argv[1:] == ['--local-studio'] and not lab and not STUDIO_140
+    if STUDIO_140 or local:
         session=server.session
         session.camera_disk=profile/'Native3290'/'System'
-        session.camera_card=Path(__file__).resolve().parents[1]/'FP2-3290-Native.fp2sim'
+        # Use the verified import for new cards. Existing cards remain mounted as-is.
+        session.camera_card=ORIGINAL/NAME
     elif lab:
         server.session.native_sd = NATIVE_EDITION
         server.session.store = None

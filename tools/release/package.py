@@ -3,9 +3,9 @@ import shutil,zipfile,subprocess as sp,os,plistlib,sys,re,concurrent.futures
 root=Path(__file__).resolve().parents[2]
 stage=root/'.local/checks/fieldpack'
 assets=stage.parent/'packed.zwcrqG'
-dest=stage/sys.argv[1]/'FP2 Studio'
 public='--public' in sys.argv[2:]
 studio=public or '--studio' in sys.argv[2:]
+dest=stage/sys.argv[1]/'FP2 Studio'
 merged='--native' in sys.argv[2:] and not studio
 app=dest/('FP2 9x8.app' if merged else 'FP2 Studio.app')
 C=app/'Contents'
@@ -32,12 +32,14 @@ def change(s,d,pairs):
   text=text.replace(a,b)
  d.write_text(text)
 for p in (M,F,L,N):p.mkdir(parents=True,exist_ok=False)
-original=root/'FP2 Studio.app/Contents'
+original=root/'.local/checks/Studio.template/Contents'
+for source,output in [('build.sh','Info.plist'),('app/Icon.swift','Resources/Studio.icns')]:
+ if not (original/output).is_file() or (root/source).stat().st_mtime_ns>(original/output).stat().st_mtime_ns:
+  run('sh',root/'build.sh','--prepare')
+  break
 cp(original/'Resources/Studio.icns',R/'Studio.icns')
 info=plistlib.loads((original/'Info.plist').read_bytes())
 info.update(LSMinimumSystemVersion='15.0',CFBundleIdentifier='local.fp2.studio.preview')
-if studio:
- info.update(CFBundleShortVersionString='1.5.0',CFBundleVersion='6')
 if merged:
  info.update(CFBundleIdentifier='local.fp2.studio.native3290',CFBundleName='FP2 9x8')
 (C/'Info.plist').write_bytes(plistlib.dumps(info))
@@ -56,8 +58,8 @@ for f in (root/'web').rglob('*'):
  if f.is_file() and not f.name.startswith('.'):cp(f,T/f.relative_to(root))
 if studio:
  flags=[('STUDIO_140 = False','STUDIO_140 = True')]
- if public:
-  flags.append(("Path(__file__).resolve().parents[1]/'FP2-3290-Native.fp2sim'","ORIGINAL/NAME"))
+ if not public:
+  flags.append(("session.camera_card=ORIGINAL/NAME","session.camera_card=Path(__file__).resolve().parents[1]/'FP2-3290-Native.fp2sim'"))
  change(root/'src/launcher.py',T/'launcher.py',flags)
  cp(root/'tools/native_still/native_sd.py',N/'native_sd.py')
 elif merged:

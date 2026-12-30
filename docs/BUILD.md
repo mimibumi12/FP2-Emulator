@@ -10,12 +10,16 @@
 
 本地构建缓存放在 `.local/checks/`。将自行取得的固件及建模参考文件放在 `.local/原厂资料/`，也可以将该目录链接到已有资料。历史实验和预览版保存在 `archive/`，正式发布包保存在 `output/`。这些本地目录均不提交。
 
+## 本地启动
+
+在下述开发环境中执行 `./build.sh`，打开根目录的 `FP2 Studio.app`，首次启动时选择原厂 `FP2_V101.BIN`。本地启动器与公开版均使用已校验的固件初始化新卡，复用已有虚拟卡和系统盘。两者都无需另行准备 `.fp2sim` 测试镜像。
+
 ## 构建
 
 在准备好开发环境的 Apple 芯片 Mac 上，从仓库根目录执行。构建需要本机 Python 3.13、FATtools、Clang、Swift、Homebrew 动态库和已有的 QEMU、FFmpeg 构建产物。还需要 `.local/checks/packed.zwcrqG` 的本机辅助工具和许可证、`.local/checks/fieldpack/qemu-10.2.0-fp2.tar.xz` 源码归档。仅克隆仓库没有这些依赖。独立应用附带的 Licenses 中有 QEMU 和 FFmpeg 对应源文件及构建材料。
 
 ```sh
-./build.sh
+./build.sh --prepare
 (
   cd hardware/native
   sh board.sh

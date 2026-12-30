@@ -16,12 +16,19 @@ from urllib.request import Request, urlopen
 ROOT=Path(__file__).resolve().parents[1]
 
 
+def is_local(app):
+    return app==ROOT/'FP2 Studio.app' and not (app/'Contents/MacOS/studio-python').exists()
+
+
 @contextmanager
 def studio(app,home):
-    runtime=app/'Contents/Resources/Runtime'
-    cmd=[app/'Contents/MacOS/studio-python','-Bu',runtime/'launcher.py']
+    local=is_local(app)
+    runtime=ROOT/'src' if local else app/'Contents/Resources/Runtime'
+    python=ROOT/'hardware/native/.venv/bin/python' if local else app/'Contents/MacOS/studio-python'
+    cmd=[python,'-Bu',runtime/'launcher.py']
     env=dict(os.environ,HOME=str(home))
     subprocess.run(cmd+['--prepare',ROOT/'.local/原厂资料/FP2_V101.BIN'],env=env,check=True)
+    if local:cmd.append('--local-studio')
     process=subprocess.Popen(cmd,cwd=runtime,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
     try:
         origin='http://127.0.0.1:'+str(int(process.stdout.readline().split(b'=')[1]))
@@ -77,6 +84,9 @@ def test(app,home):
         delta=int(offset.read_text())
         assert 364*86400 < delta < 367*86400,delta
         print('PASS stock clock advanced one year')
+    if is_local(app):
+        card=offset.parent/'Native3290/NativeSD256.img'
+        inode=card.stat().st_ino
     with studio(app,home) as api:
         live(api)
         now=read_date(api)
@@ -90,6 +100,12 @@ def test(app,home):
         again=read_date(api)
         assert region(edited,177,304)==region(again,177,304)
         print('PASS clock survives process exit and battery removal, seconds keep ticking')
+        if is_local(app):
+            assert card.stat().st_ino==inode
+            api('sd-contact',b'0')
+            entries=api('sd')['entries']
+            assert any(e['name']=='FP2_V101.BIN' and e.get('version')=='1.01.3288' for e in entries),entries
+            print('PASS local SD retained the imported stock firmware across restarts')
 
 
 if __name__=='__main__':

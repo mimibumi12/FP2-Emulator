@@ -108,6 +108,9 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         process.currentDirectoryURL=base
         process.executableURL=base.appendingPathComponent("hardware/native/.venv/bin/python")
         process.arguments=["-u",base.appendingPathComponent("src/launcher.py").path]
+        #if LOCAL_STUDIO
+        process.arguments?.append("--local-studio")
+        #endif
         process.standardInput=control
         process.standardOutput=urlPipe
         process.standardError=FileHandle.standardError
