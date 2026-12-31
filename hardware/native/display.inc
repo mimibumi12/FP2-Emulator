@@ -15,6 +15,8 @@ static bool live_panel;
 // straight-alpha RGBA4444 planes. Keep the diagnostic black scanout intact.
 static uint8_t scene[1024*682*4];
 static bool scene_loaded, scene_visible, scene_changed;
+static uint8_t optical_input[sizeof(scene)];
+#include "phase.inc"
 static unsigned scene_step, scene_top, scene_end, scene_dx;
 static uint8_t scaled_scene[sizeof(scene)];
 static uint8_t playback[sizeof(scene)];
@@ -160,6 +162,60 @@ static unsigned scene_geometry(const uint8_t *attr, bool cine)
     return step;
 }
 
+// The supplied test image spans the 18 mm field of view. A rectilinear
+// virtual lens changes both the incoming still signal and the finder.
+// Work before the camera's RSZ and OSD, never on playback or the LCD.
+static void optical_project(unsigned focal)
+{
+    if (focal==180) {
+        memcpy(scene,optical_input,sizeof(scene));
+        return;
+    }
+    unsigned X[1024];
+    for (int x=0;x<1024;x++) {
+        X[x]=1023*128+(2*x-1023)*180*128/(int)focal;
+    }
+    for (int y=0;y<682;y++) {
+        unsigned Y=681*128+(2*y-681)*180*128/(int)focal;
+        const uint8_t *a=optical_input+(Y>>8)*4096;
+        const uint8_t *b=a+4096;
+        uint8_t *dst=scene+y*4096;
+        for (int x=0;x<1024;x++) {
+            unsigned left=(X[x]>>8)*4;
+            for (int c=0;c<4;c++)
+                dst[4*x+c]=rsz_sample(a,b,left+c,left+c+4,X[x]&255,Y&255);
+        }
+    }
+}
+
+// Separable finite-aperture approximation. The source buffer is never
+// re-used as feedback: changing zoom or focus always starts at the input.
+static void optical_soften(int radius)
+{
+    static uint8_t tmp[sizeof(scene)];
+    unsigned span=2*radius+1;
+    for (int axis=0;axis<2;axis++) {
+        int length=axis?682:1024, lines=axis?1024:682;
+        int pitch=axis?4:4096, step=axis?4096:4;
+        for (int row=0;row<lines;row++) {
+            uint8_t *src=(axis?tmp:scene)+pitch*row;
+            uint8_t *dst=(axis?scene:tmp)+pitch*row;
+            unsigned sums[3]={0};
+            for (int k=-radius;k<=radius;k++)
+                for (int c=0;c<3;c++) sums[c]+=src[MAX(0,k)*step+c];
+            for (int i=0;i<length;i++) {
+                int enter=MIN(length-1,i+radius+1)*step;
+                int leave=MAX(0,i-radius)*step;
+                for (int c=0;c<3;c++) {
+                    dst[i*step+c]=(sums[c]+radius)/span;
+                    sums[c]+=src[enter+c]-src[leave+c];
+                }
+                dst[i*step+3]=src[i*step+3];
+            }
+        }
+    }
+}
+
 static void scene_poll(void)
 {
     static uint8_t last[11]={255,255,255,255};
@@ -213,11 +269,22 @@ static void scene_poll(void)
     if (now<next) return;
     next=now+40000000;
     // Rename first so a newer publication can never be lost on unlink.
-    if (!rename("scene.next","scene.read")) {
-        scene_loaded=load_bgra("scene.read",scene);
-        if (scene_loaded && step) scale_scene();
-        scene_changed=true;
+    static unsigned projected,blur;
+    unsigned focal=lm.focal10 ? lm.focal10 : 180;
+    bool changed=!rename("scene.next","scene.read");
+    if (changed) {
+        scene_loaded=load_bgra("scene.read",optical_input);
         unlink("scene.read");
+    }
+    if (changed || projected!=focal || blur!=lm.blur) {
+        blur=lm.blur;
+        projected=focal;
+        if (scene_loaded) {
+            optical_project(focal);
+            if (blur) optical_soften(blur);
+            if (step) scale_scene();
+        }
+        scene_changed=true;
     }
 }
 

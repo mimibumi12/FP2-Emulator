@@ -17,7 +17,7 @@
  <button id="freshPlayback" hidden title="重启相机并载入新文件">重启并载入新文件</button>
  <span class="cardTool">
  <button id="card" disabled aria-describedby="cardHint" title="SD 卡目录" aria-label="SD 卡目录" aria-haspopup="dialog" aria-controls="storagePanel"><i data-ico="sd"></i><span>SD</span></button>
- <span id="cardHint" role="tooltip">取出 SD 卡后查看目录</span>
+ <span id="cardHint" role="tooltip">取出 SD 卡，或连接 10G 口并选择「储存装置 (SD卡)」</span>
  </span>
  <span class="divider"></span>
  <button id="power" title="电源" aria-label="电源" data-ico="power"></button>
@@ -107,6 +107,7 @@
  <dialog id="instructions"><div class="title">操作指南<button id="dismiss" aria-label="关闭" data-ico="close"></button></div>
  <p>点击 MENU 打开或返回。点后拨轮的四个方向移动，点中心确认。</p>
  <p>切到顶部，点击或沿槽拖动电源和 CINE／STILL 拨杆。</p>
+ <p id="lensHelp" hidden>在顶部或双视图中，左右拖动镜头的宽变焦环，或在环上滚动，可在 18–40 mm 之间变焦。点击镜身侧面的 AF/MF 开关切换对焦模式。</p>
  <p>按住快门即半按，拖到「按下快门」松手才全按。STILL 拍照，CINE 开始或结束录像。也可以直接点 REC。</p>
  <p>点「画面」选择测试图或自己的照片。按 COLOR 后用上下键切换色彩，OK 确认。</p>
  <p>按播放键进入机内回放。DISPLAY 切换信息，前拨轮切换缩略图或放大，MENU 打开 PLAY 菜单。内置存储的新文件需重启载入。</p>
@@ -114,6 +115,7 @@
  <p>拖动机身旋转，滚轮缩放。按住拨轮沿圆周转动，或在拨轮上滚动，可翻页或移动选项。</p>
  <p>轻触或拖动画面移动对焦框，回放照片时左右滑动翻页。拖动屏幕外框翻屏，点底栏「屏幕」或双击外框，同时操作上方的机顶和下方的机背。</p>
  <p>关机后仍可试按机身按键。转到机底，点按或滑动 LOCK 开盖。点白色卡扣弹起电池并断电，再点电池取出。电源拨杆在 ON 时自动开机。</p>
+ <p>点机身左侧的 USB-C 口插线，点插头拔线。用 10G 口连接后，在机背选择「储存装置 (SD卡)」即可浏览 SD 卡。关闭目录后可点右上角 SD 重新打开。</p>
  <p>按一下 SD 卡弹出，再点取下。点击左侧的电池或 SD 卡拿近查看，拖动旋转，滚轮缩放。按 Esc 返回。将左侧物件拖到对应仓口，自动对齐后松手装入。</p>
  <p id="locale">简体中文　从初始菜单使用后拨轮，向左一次、向下两次、确认两次，再向上、向右、确认。</p>
  <small>使用模拟画面，曝光与色彩不代表真机。设置自动保存到本机。电源键待机，再次开机回到原画面。</small>

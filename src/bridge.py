@@ -52,6 +52,7 @@ def run_worker(profile=None, media_root=None):
     if native_sd:
         sys.path.append(str(ROOT/'tools/native_still'))
     cycle = 0
+    usb_ports = int(os.getenv('FP2_USB_PORTS','0'))
 
     class Viewer:
         # Only Studio opts into the early input clock and the private
@@ -72,6 +73,9 @@ def run_worker(profile=None, media_root=None):
                 self.observers.append(Observer(temp, media_root))
                 if os.getenv('FP2_STUDIO_CAMERA')=='1':
                     self.observers.append(Observer(temp,media_root.with_name('Internal'),internal=True))
+            # Publish physical contacts before either guest CPU starts.
+            self.cable = temp/'usb.host'
+            self.cable.write_bytes(bytes([usb_ports]))
             self.power = temp/'power.cycle'
             self.keys = temp / 'input'
             self.ack = temp / 'studio.ack'
@@ -150,7 +154,7 @@ def run_worker(profile=None, media_root=None):
             self.paused = idle
 
         def poll(self):
-            nonlocal cycle
+            nonlocal cycle, usb_ports
             if update_board and self.power.is_file():
                 # Only the RX board publishes this edge, after executing SWRR
                 # and the guest's subsequent reset-cause acknowledgement.
@@ -160,6 +164,9 @@ def run_worker(profile=None, media_root=None):
                 self.save()
                 for observer in self.observers:observer.poll(force=True)
                 self.exchange.close()
+                cable=self.cable.read_bytes()
+                if len(cable)==1 and cable[0]<=3:
+                    usb_ports=cable[0]
                 cycle=data[0]
                 return 0
             # Block on the actual input pipe. New input immediately wakes
@@ -211,6 +218,10 @@ class Session:
         # Lab inputs are supplied only by the local harness, never via HTTP.
         self.native_sd = native_sd
         self.camera_disk = self.camera_card = self.camera_lock = None
+        self.lens_package = self.lens = None
+        self.zoom_index = 0
+        self.lens_rest = None
+        self.lens_af = False
         self.sd_stage = None
         self.update_bin = Path(update_bin).resolve() if update_bin else None
         self.system_disk = Path(system_disk).resolve() if system_disk else None
@@ -220,6 +231,9 @@ class Session:
         self.off = False
         self.battery_present = True
         self.sd_present = True
+        self.sd_changing = False
+        self.usb_ports = 0
+        self.usb_stale = None
         self.submitted = 0
         if profile is not None:
             try:
@@ -364,6 +378,13 @@ class Session:
                    if not k.startswith(('FP2_', 'RX_', 'QEMU_', 'DYLD_', 'PYTHON'))}
             if os.environ.get('FP2_STUDIO_BIN'):
                 env['FP2_STUDIO_BIN'] = '1'
+            if self.lens_package and self.lens_package.is_file() and self.firmware=='builtin':
+                env['FP2_SR1840'] = str(self.lens_package)
+                env['FP2_ZOOM'] = str(self.zoom_index)
+                env['FP2_LENS_AF'] = str(int(self.lens_af))
+            else:
+                self.lens = None
+            env['FP2_USB_PORTS']=str(self.usb_ports)
             if not self.sd_present:
                 env['FP2_SD_ABSENT']='1'
             if self.camera_disk:
@@ -535,6 +556,91 @@ class Session:
         from media import STUDIO_SD_NAME
         return self.system_disk.parent/(STUDIO_SD_NAME if self.camera_disk else 'NativeSD.img')
 
+    def _usb_mode(self):
+        # Track the publication, not just its contents. A quick replug must
+        # not reuse a previous card or cable's confirmed reader session.
+        if self.screen:
+            try:
+                with self.screen.with_name('usb.mode').open('rb') as report:
+                    st=os.fstat(report.fileno())
+                    if report.read(2)==b'S':
+                        return (st.st_ino,st.st_mtime_ns)
+            except OSError:
+                pass
+        return None
+
+    def lens_control(self, ring, value):
+        with self.lock:
+            self._refresh()
+            if not self.lens or self.closed:
+                raise CardError('没有安装镜头。')
+            zoom = value if ring else self.zoom_index
+            af = self.lens_af if ring else bool(value)
+            if self.screen:
+                target = self.screen.with_name('lens.controls')
+                staged = target.with_suffix('.next')
+                staged.write_bytes(bytes([zoom,af]))
+                staged.replace(target)
+                if not self.off:
+                    self.worker.stdin.write(b'!')
+            self.zoom_index, self.lens_af = zoom, af
+
+    def lens_info(self):
+        with self.lock:
+            if not self.lens:
+                return {}
+            if not self.screen or self.off:
+                # A mechanical ring moves even without power. Use the same
+                # lens code as the sensor to evaluate its nominal position.
+                from sr1840 import zoom_at_index
+                if not self.lens_rest or self.lens_rest[0]!=self.zoom_index:
+                    try:
+                        focal=zoom_at_index(self.zoom_index,self.lens_package)
+                    except (OSError,ValueError,RuntimeError):
+                        return dict(lens=self.lens)
+                    self.lens_rest=(self.zoom_index,focal)
+                return dict(lens=self.lens, zoomIndex=self.zoom_index,
+                            focal10=self.lens_rest[1],lensAF=self.lens_af)
+            try:
+                sample = self.screen.with_name('lens.state').read_bytes()
+            except FileNotFoundError:
+                return dict(lens=self.lens)
+            return dict(lens=self.lens, zoomIndex=sample[0],lensAF=bool(sample[1]),
+                        focal10=int.from_bytes(sample[2:4],'big'))
+
+    def _usb_reader(self):
+        if (not (self.usb_ports&1) or self.off or self.closed or not self.battery_present
+                or not self.sd_present or self.sd_changing or self.pixels is None
+                or not self.worker or self.worker.poll() is not None or self.error):
+            return False
+        mode=self._usb_mode()
+        return mode is not None and mode!=self.usb_stale
+
+    def _usb_state(self):
+        return dict(usbPorts=self.usb_ports,usbReader=self._usb_reader())
+
+    def _publish_usb(self, mask):
+        cable=self.screen.with_name('usb.host')
+        staged=cable.with_suffix('.next')
+        staged.write_bytes(bytes([mask]))
+        staged.replace(cable)
+        self.worker.stdin.write(b'!')  # wake paused clocks, no camera key
+
+    def usb_contact(self, port, connected):
+        with self.capture_lock, self.lock:
+            self._refresh()
+            if self.closed:
+                raise CardError('模拟器已关闭。')
+            bit=1 if port==2 else 2
+            mask=(self.usb_ports | bit) if connected else (self.usb_ports & ~bit)
+            if mask!=self.usb_ports:
+                if port==2:
+                    self.usb_stale=self._usb_mode()
+                if self.screen:
+                    self._publish_usb(mask)
+                self.usb_ports=mask
+            return self._usb_state()
+
     def sd_contact(self, present):
         with self.capture_lock:
             with self.lock:
@@ -554,29 +660,42 @@ class Session:
                     raise CardError('请等待相机启动。')
                 ack=self.screen.with_name('sd-contact.ack')
                 ack.unlink(missing_ok=True)
+                stale=self._usb_mode()
                 if worker.stdin.write(b'>' if present else b'<')!=1:
                     raise CardError('SD 卡操作未送达。')
-            # Never hold the scanout lock while waiting for the EXS interrupt.
-            deadline=time.monotonic()+9
-            while time.monotonic()<deadline and worker.poll() is None:
-                try:
-                    reply=ack.read_bytes()
-                except FileNotFoundError:
-                    reply=None
-                if reply==(b'1' if present else b'0'):
-                    with self.lock:
-                        self.sd_present=present
-                        return dict(sdPresent=present)
-                if reply==b'!':
-                    break
-                time.sleep(.02)
-            raise CardError('相机未确认 SD 卡状态，请稍后重试。')
+                self.sd_changing=True
+                self.usb_stale=stale
+            try:
+                return self._wait_sd(worker,ack,present)
+            finally:
+                with self.lock:
+                    self.sd_changing=False
 
-    def _sd_path(self):
-        # The USB recording destination is not a card-reader connection.
-        # Never open the guest's mounted volume from the host directory UI.
+    def _wait_sd(self,worker,ack,present):
+        # Never hold the scanout lock while waiting for the EXS interrupt.
+        deadline=time.monotonic()+9
+        while time.monotonic()<deadline and worker.poll() is None:
+            try:
+                reply=ack.read_bytes()
+            except FileNotFoundError:
+                reply=None
+            if reply==(b'1' if present else b'0'):
+                with self.lock:
+                    self.sd_present=present
+                    return dict(sdPresent=present)
+            if reply==b'!':
+                break
+            time.sleep(.02)
+        raise CardError('相机未确认 SD 卡状态，请稍后重试。')
+
+    def _sd_path(self, *, browse=False):
+        # Writes require ejection. Only read-only browsing can use the
+        # firmware-confirmed SD reader, distinct from the USB SSD target.
         if self.sd_present:
-            raise CardError('取出 SD 卡后查看目录')
+            if not self._usb_reader():
+                raise CardError('取出 SD 卡后查看目录')
+            if not browse:
+                raise CardError('读卡器模式下仅可浏览 SD 卡。')
         if not self.closed and self.native_sd and self.system_disk:
             return self._native_card()
         if self.closed or not self.worker or not self.screen:
@@ -586,10 +705,10 @@ class Session:
     def sd_directory(self, folder):
         import studio_sd
         with self.capture_lock, self.lock:
-            path=self._sd_path()
-            writable=bool(self.worker and not self.off and self.live and not self.playing and
+            path=self._sd_path(browse=True)
+            writable=bool(not self.sd_present and self.worker and not self.off and self.live and not self.playing and
                           self.firmware=='builtin' and (self.native_sd or not self.system_disk))
-            exports=[] if folder else self.card.state()['items']
+            exports=[] if folder or self.sd_present else self.card.state()['items']
             return dict(entries=studio_sd.directory(path,folder),exports=exports,writable=writable,
                         native=self.native_sd,filename=studio_sd.BASE.filename,size=studio_sd.BASE.size)
 
@@ -733,6 +852,22 @@ class Session:
                     self.submitted=self.photo_step=0
                     return
                 self.screen = Path(folder) / 'panel.bgra'
+                self.usb_stale=None
+                # A cable can move while the worker prepares its boot image.
+                try:
+                    if self.screen.with_name('usb.host').read_bytes()!=bytes([self.usb_ports]):
+                        self.usb_stale=self._usb_mode()
+                        self._publish_usb(self.usb_ports)
+                except FileNotFoundError:
+                    # An RX power cycle already retired this boot folder.
+                    self.screen=None
+                    return
+                self.lens = 'S-R1840' if (Path(folder)/'lens.active').is_file() else None
+                if self.lens:
+                    controls=self.screen.with_name('lens.controls')
+                    staged=controls.with_suffix('.next')
+                    staged.write_bytes(bytes([self.zoom_index,self.lens_af]))
+                    staged.replace(controls)
                 if self.system_disk and (self.system_disk/'emmc.img').exists():
                     from update_media import installed_build
                     self.firmware_version=installed_build(self.system_disk)+('' if self.camera_disk else ' · SD 升级实验')
@@ -771,18 +906,19 @@ class Session:
         deadline = time.monotonic() + .65
         while True:
             with self.lock:
+                contacts=dict(usbPorts=self.usb_ports,usbReader=False,sdPresent=self.sd_present)
                 if not self.battery_present:
-                    return dict(sdPresent=self.sd_present,state='setup' if self.firmware is None else 'stopped',frame=0,
+                    return dict(contacts,state='setup' if self.firmware is None else 'stopped',frame=0,
                                 firmware=self.firmware,firmwareVersion=self.firmware_version,
                                 batteryPresent=False,switchOn=not self.off), None
                 if self.firmware is None:
-                    return dict(sdPresent=self.sd_present,state='setup', frame=0, firmware=None, warning=self.warning), None
+                    return dict(contacts,state='setup', frame=0, firmware=None, warning=self.warning), None
                 self._refresh()
                 if self.error:
-                    return dict(sdPresent=self.sd_present,state='error',frame=0,error=self.error,firmware=self.firmware,
+                    return dict(contacts,state='error',frame=0,error=self.error,firmware=self.firmware,
                                 firmwareVersion=self.firmware_version), None
                 if self.worker is None or self.off:
-                    return dict(sdPresent=self.sd_present,state='stopped',frame=0,firmware=self.firmware,firmwareVersion=self.firmware_version), None
+                    return dict(contacts,state='stopped',frame=0,firmware=self.firmware,firmwareVersion=self.firmware_version), None
                 info = {'state':'starting','frame':0} if self.pixels is None else {
                     'state':'running','frame':self.serial}
                 info['sdPresent']=self.sd_present
@@ -800,6 +936,7 @@ class Session:
                         info['warning'] = self.warning or self.scene_warning
                     elif self.screen and self.screen.with_name('viewfinder.wait').exists():
                         info['warning'] = '取景未响应。可点右上角重新启动相机，已保存的设置会保留。'
+                    info.update(self._usb_state())
                     return info, self.pixels if after != self.serial else None
             time.sleep(.004 if after else .025)
 
@@ -832,6 +969,9 @@ class Session:
         # A native still completes asynchronously in the guest. The media
         # observer only exports a copy once the camera closes its MPF file.
         if self.native_sd and action=='photo':
+            with self.lock:
+                if self._usb_reader():
+                    raise CardError('读卡器模式下仅可浏览 SD 卡。')
             if self.key(b's')!=204:
                 raise CardError('全按快门未送达。')
             return dict(recording=False)
@@ -842,6 +982,8 @@ class Session:
                     raise CardError('请先打开相机。')
                 if action=='finish':
                     return self._finish_recording()
+                if self._usb_reader():
+                    raise CardError('读卡器模式下仅可浏览 SD 卡。')
                 if not self.live:
                     raise CardError('请先返回取景画面。')
                 if self.usb:
@@ -859,7 +1001,8 @@ class Session:
                 raise CardError(str(e)) from e
             with self.lock:
                 self._refresh()
-                if not self.worker or self.screen!=screen or self.usb or self.card.storage!=storage:
+                if (not self.worker or self.screen!=screen or self.usb or
+                        self._usb_reader() or self.card.storage!=storage):
                     raise CardError('相机或记录存储已改变，请重试。')
                 if action=='photo':
                     item=self.card.photo(encoded=output,reset=reset)
@@ -962,8 +1105,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', typ)
         self.end_headers()
 
-    def reply(self, status, data=b'', etag=None, display=None):
-        typ = 'application/octet-stream'
+    def reply(self, status, data=b'', etag=None, display=None, *, typ='application/octet-stream'):
         if isinstance(data, dict):
             data = json.dumps(data, ensure_ascii=False).encode()
             typ = 'application/json; charset=utf-8'
@@ -1026,6 +1168,41 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return self.reply(403)
+        if self.path in ('/api/lens/zoom','/api/lens/af'):
+            ring = self.path.endswith('/zoom')
+            lengths = self.headers.get_all('Content-Length', [])
+            if (self.headers.get_content_type()!='text/plain' or self.headers.get('Transfer-Encoding')
+                    or len(lengths)!=1 or lengths[0] not in ('1','2','3')):
+                return self.reply(400)
+            raw = self.rfile.read(int(lengths[0]))
+            if not re.fullmatch(rb'0|[1-9][0-9]{0,2}',raw) or int(raw)>(236 if ring else 1):
+                return self.reply(400)
+            try:
+                self.server.session.lens_control(ring,int(raw))
+                return self.reply(204)
+            except CardError as error:
+                return self.reply(409,{'error':str(error)})
+            except OSError:
+                return self.reply(503)
+        if self.path=='/api/usb':
+            lengths=self.headers.get_all('Content-Length',[])
+            try:
+                if (self.headers.get_content_type()!='application/json' or
+                        self.headers.get('Transfer-Encoding') or len(lengths)!=1 or
+                        not re.fullmatch('[1-9][0-9]{0,2}',lengths[0]) or int(lengths[0])>128):
+                    raise ValueError
+                data=json.loads(self.rfile.read(int(lengths[0])))
+                if (not isinstance(data,dict) or set(data)!={'port','connected'} or
+                        type(data['port']) is not int or data['port'] not in (1,2) or
+                        type(data['connected']) is not bool):
+                    raise ValueError
+                return self.reply(200,self.server.session.usb_contact(**data))
+            except ValueError:
+                return self.reply(400,{'error':'USB 连接状态无效。'})
+            except CardError as error:
+                return self.reply(409,{'error':str(error)})
+            except OSError:
+                return self.reply(503,{'error':'无法切换虚拟 USB 连接。'})
         if self.path=='/api/sd-contact':
             if (self.headers.get_content_type()!='text/plain' or self.headers.get('Transfer-Encoding')
                     or self.headers.get_all('Content-Length',[])!=['1']
@@ -1153,12 +1330,12 @@ class Handler(BaseHTTPRequestHandler):
             session=self.server.session
             try:
                 with session.capture_lock, session.lock:
-                    data=studio_sd.photo(session._sd_path(),unquote(self.path.partition('?file=')[2]))
+                    data=studio_sd.photo(session._sd_path(browse=True),unquote(self.path.partition('?file=')[2]))
             except CardError as exc:
                 return self.reply(409,{'error':str(exc)})
             except Exception:
                 data=None
-            return self.reply(200,data,'image/jpeg') if data else self.reply(404)
+            return self.reply(200,data,typ='image/jpeg') if data else self.reply(404)
         if path=='/api/sd':
             folder=unquote(self.path.partition('?dir=')[2])
             try:
@@ -1181,6 +1358,7 @@ class Handler(BaseHTTPRequestHandler):
             value = self.path.partition('?after=')[2]
             after = int(value) if value.isdecimal() and len(value)<=16 else None
             info, pixels = self.server.session.display(after)
+            info.update(self.server.session.lens_info())
             if path == '/api/display' and pixels is not None:
                 # Metadata and pixels come from the same locked snapshot.
                 return self.reply(200, pixels, display=info)
@@ -1194,7 +1372,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(304, etag=tag)
             return self.reply(200, pixels, tag)
         path = unquote(path)
-        if path in ('/model.glb', '/bp91.png', '/bp91-back.png', '/power.png', '/controls.wav'):
+        if path == '/lens/S-R1840.glb':
+            file = ROOT / 'lens/S-R1840.glb'
+        elif path in ('/model.glb', '/bp91.png', '/bp91-back.png', '/power.png', '/controls.wav'):
             file = ROOT / 'assets' / path[1:]
         else:
             parts = ('index.html' if path == '/' else path.removeprefix('/')).split('/')

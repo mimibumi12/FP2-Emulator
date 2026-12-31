@@ -15,8 +15,10 @@ typedef struct {
     uint32_t arm_word, sub_word, clocks;
     // Written only when the RX CPU samples PA4, not by the poll timer.
     uint32_t rx_request_sampled;
+    // PE1 notifications can be shorter than one ARM-side polling interval.
+    uint32_t rx_event_pulses, usb_ports;
 } FP2Wire;
-G_STATIC_ASSERT(sizeof(FP2Wire)==23*sizeof(uint32_t));
+G_STATIC_ASSERT(sizeof(FP2Wire)==25*sizeof(uint32_t));
 static FP2Wire *wire;
 
 static void open_wire(void)

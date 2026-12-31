@@ -10,6 +10,8 @@ typedef struct {
     bool model_addresses;
 } MailUnit;
 
+static bool usb_sd_lun;
+
 static void refresh_mail(MailUnit *unit)
 {
     uint32_t pending[16]={0};
@@ -56,6 +58,17 @@ static void mailbox_write(void *opaque,hwaddr addr,uint64_t val,unsigned size)
     unsigned i=(addr-0x100)/128;
     uint32_t *m=unit->regs+0x40+i*32;
     unsigned reg=(addr&127)/4;
+    // 1.01 IPCU channel 21, OPEN. Observe the RTOS reply only on ACK:
+    // LE64 sector count, read-only byte, removable byte. The internal LUN
+    // also presents as USB mass storage, but is not removable.
+    if (unit->unit==2 && i==5 && val && m[16]==2 && (reg==2 || reg==12)) {
+        usb_sd_lun=false;
+        if (reg==12 && m[17]==0xff1a8000 && m[18]==4) {
+            uint8_t reply[10];
+            cpu_physical_memory_read(0x4ff1a8000ULL,reply,sizeof(reply));
+            usb_sd_lun=ldq_le_p(reply)>0 && reply[9]==1;
+        }
+    }
     switch (reg) {
     case 0:
         if (!val) memset(m,0,16*sizeof(*m));

@@ -2,7 +2,7 @@
 from pathlib import Path
 import argparse
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -234,8 +234,8 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
     record=dict(seconds=duration,image=name,stage=stage,profile=profile,board=board,models=flags,
                 pll_assumption_mhz=int(pll) if 'PLL' in flags else None,
                 bytes=len(data),sha256=hashlib.sha256(data).hexdigest())
-    with tempfile.TemporaryDirectory(prefix='fp2-cpu-') as name:
-        temp=Path(name)
+    with tempfile.TemporaryDirectory(prefix='fp2-cpu-') as temp_name:
+        temp=Path(temp_name)
         (temp/'part').write_bytes(data)
         (temp/'part').chmod(0o400)
         executable=QEMU
@@ -304,6 +304,19 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
             else:
                 with (temp/'internal.img').open('xb') as disk:
                     disk.truncate((64 if 'PHY' in flags else 8)*1024**3)
+            if studio and name=='1002' and 'EXFAT' in flags and not os.getenv('FP2_STUDIO_PACKAGE'):
+                # 1.01 reads a separate factory record with the final sector of
+                # CMD18 0x7d64000. An absent signature enables *all* special
+                # modes, including forced MTP. Retain the existing Studio
+                # startup/clock options (0x08/0x04). Never touch a populated
+                # record, the user's camera attributes, or the removable SD.
+                from update_media import USER
+                offset=(USER if update_board else 0)+0x7d640ff*512
+                with (temp/'internal.img').open('r+b') as emmc:
+                    emmc.seek(offset)
+                    if emmc.read(512)==bytes(512):
+                        emmc.seek(offset)
+                        emmc.write(struct.pack('<8sxI',b'SIGMA fp',0x0c))
             options='if=none,id=internal,file=internal.img,format=raw'
             if system:
                 options+=',cache=writeback' if update_board else ',cache=writethrough'
@@ -362,8 +375,14 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
             for event in ('dist_write','icc_igrpen_write','icc_pmr_write','redist_write','dist_set_irq'):
                 cmd+=['-trace','enable='+('gicv3_'+event if not event.startswith('gic') else event)]
         # A log file avoids guest stalls when monitor output exceeds pipe capacity.
-        with desktop_panel(temp,live) as viewer, companion(temp,record,limit,rx_image) as rx, (temp/'monitor.log').open('wb') as monitor, subprocess.Popen(
-                              cmd,cwd=temp,env=env,stdin=subprocess.PIPE,stdout=monitor,
+        lens = nullcontext(())
+        if studio and (package := os.getenv('FP2_SR1840')):
+            from lens_device import connected
+            (temp/'lens.controls').write_bytes(bytes([int(os.getenv('FP2_ZOOM','0')),
+                                                      int(os.getenv('FP2_LENS_AF','0'))]))
+            lens = connected(temp,env,package)
+        with lens as lens_fds, desktop_panel(temp,live) as viewer, companion(temp,record,limit,rx_image) as rx, (temp/'monitor.log').open('wb') as monitor, subprocess.Popen(
+                              cmd,cwd=temp,env=env,stdin=subprocess.PIPE,stdout=monitor,pass_fds=lens_fds,
                               stderr=subprocess.STDOUT,preexec_fn=limit) as proc:
             try:
                 if getattr(live,'virtual_sd',False) and os.getenv('FP2_SD_ABSENT')=='1':

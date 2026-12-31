@@ -27,6 +27,8 @@ def main():
         profile = profile/('UpdateLab3290' if fixture else 'UpdateLab')
     server = build_server(profile,chart=True)
     local = sys.argv[1:] == ['--local-studio'] and not lab and not STUDIO_140
+    if local:
+        server.session.lens_package = Path(__file__).resolve().parents[1]/'.local/原厂资料/S-R1840V020.zip'
     if STUDIO_140 or local:
         session=server.session
         session.camera_disk=profile/'Native3290'/'System'

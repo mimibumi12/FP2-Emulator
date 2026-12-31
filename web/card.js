@@ -14,17 +14,28 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
  const recording=$('#recording'),panel=$('#review'),transport=$('.transport'),scrub=$('#scrub')
  const picker=$('#qrFile'),read=$('#readImage')
  let medium='SD 卡',look='',storage='',cardAvailable=false
- function cardAccess(available){
-  if(cardAvailable===available)return
-  cardAvailable=available
-  $('#card').disabled=!available
-  labels()
-  if(!available){
-   if(library.open)library.close()
-   if(show)exit()
+ let reader=false,openReader=false
+ function cardAccess(available,readOnly=false){
+  if(cardAvailable!==available||reader!==readOnly){
+   cardAvailable=available
+   reader=readOnly
+   openReader=reader
+   $('#card').disabled=!available
+   sdFile.disabled=$('#writeSD').disabled=reader
+   labels()
    ++browseId
-   rootInfo=null;drop.disabled=true;entries.replaceChildren()
+   rootInfo=null;drop.disabled=true;entries.replaceChildren();clearCandidate()
+   if(!available){
+    if(library.open)library.close()
+    if(show)exit()
+   }else if(library.open){
+    openReader=false
+    browse([])
+   }
   }
+  // Open once when the board confirms its SD reader. A user may dismiss
+  // the panel without the next frame bringing it back.
+  if(openReader&&!busy&&!recordingStart&&!$('dialog[open]'))openCard()
  }
  function labels(){
   if(look)$('#sceneLook').textContent=t('模拟色彩')+' · '+t(look)
@@ -235,7 +246,7 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
  function clearCandidate(){
   candidate=null
   confirm.hidden=true
-  drop.hidden=false
+  drop.hidden=reader
   sdMessage()
  }
  function icon(kind){
@@ -282,11 +293,11 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
    if(id!==browseId)return
    if(!path.length){
     rootInfo=info
-    drop.disabled=!info.writable
+    drop.disabled=reader||!info.writable
     drop.querySelector('small').textContent=t(info.native?'FP2 1.01 BIN 或 3290 .fp2sim':'FP2 1.01 BIN · 临时卡')
-    if(!info.writable)sdMessage(!ready()?'关机后只能浏览。开机并返回取景画面后可写卡。':
+    if(!reader&&!info.writable)sdMessage(!ready()?'关机后只能浏览。开机并返回取景画面后可写卡。':
      info.native?'请返回取景画面后再写卡。':'请切回机身固件后再写卡。')
-    if(info.exports.length)info.entries.push({folder:true,name:t('本机导出'),exports:info.exports})
+    if(!reader&&info.exports.length)info.entries.push({folder:true,name:t('本机导出'),exports:info.exports})
    }
    renderDirectory(path,info.entries)
   }catch(e){
@@ -295,7 +306,7 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
  }
  up.onclick=()=>browse(location.slice(0,-1))
  function stage(files){
-  if(library.inert||!rootInfo?.writable)return
+  if(reader||library.inert||!rootInfo?.writable)return
   clearCandidate()
   const input=files[0]
   if(files.length!==1||!(rootInfo.native?/\.(bin|fp2sim)$/i:/\.bin$/i).test(input.name)||input.size!==rootInfo.size)
@@ -313,7 +324,7 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
  sdFile.onchange=()=>{stage(sdFile.files);sdFile.value=''}
  library.ondragover=e=>{
   e.preventDefault()
-  const accept=rootInfo?.writable&&!library.inert
+  const accept=!reader&&rootInfo?.writable&&!library.inert
   e.dataTransfer.dropEffect=accept?'copy':'none'
   library.classList.toggle('dragging',!!accept)
  }
@@ -324,10 +335,10 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
   stage(e.dataTransfer.files)
  }
  library.oncancel=e=>{if(library.inert)e.preventDefault()}
- library.onclose=()=>{++browseId;clearCandidate();entries.replaceChildren();rootInfo=null;library.classList.remove('dragging')}
+ library.onclose=()=>{if(library.open)return;++browseId;clearCandidate();entries.replaceChildren();rootInfo=null;library.classList.remove('dragging')}
  $('#cancelSD').onclick=clearCandidate
  $('#writeSD').onclick=async()=>{
-  if(!candidate||library.inert)return
+  if(reader||!candidate||library.inert)return
   library.inert=true
   sdMessage('正在校验固件并写入虚拟卡…')
   try{
@@ -337,14 +348,16 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
   }catch(e){sdMessage(e.message)}
   finally{library.inert=false}
  }
- $('#card').onclick=()=>{
+ function openCard(){
   if(!cardAvailable||busy||recordingStart)return
+  openReader=false
   exit()
   library.showModal()
   rootInfo=null;drop.disabled=true;clearCandidate()
   drop.querySelector('small').textContent=''
   browse([])
  }
+ $('#card').onclick=openCard
  $('#freshPlayback').onclick=reload
  $('#prevFile').onclick=()=>navigate('LEFT')
  $('#nextFile').onclick=()=>navigate('RIGHT')

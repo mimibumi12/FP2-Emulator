@@ -37,7 +37,7 @@ async function test(browser){
  assert.equal(await page.textContent('#state'),'运行中')
  await page.hover('.cardTool')
  await page.waitForSelector('#cardHint:visible')
- assert.equal(await page.textContent('#cardHint'),'取出 SD 卡后查看目录')
+ assert.equal(await page.textContent('#cardHint'),'取出 SD 卡，或连接 10G 口并选择「储存装置 (SD卡)」')
  await shot('zh')
  await page.click('#language',{timeout:1500})
  assert.equal(await page.getAttribute('html','lang'),'en')
@@ -51,7 +51,7 @@ async function test(browser){
    assert(await page.isDisabled('#card'))
    await page.hover('.cardTool')
    await page.waitForSelector('#cardHint:visible')
-   assert.match(await page.innerText('#cardHint'),/Remove the SD card/)
+   assert.match(await page.innerText('#cardHint'),/Remove the SD card.*10G.*SD Card/)
    await shot('hover')
    display.sdPresent=false
    await page.waitForSelector('#card:enabled')

@@ -326,7 +326,10 @@ static void fp_quad_init(MachineState *m)
         memory_region_init_io(channels,NULL,&timerops,NULL,"mlb-timers",0x140);
         memory_region_add_subregion(get_system_memory(),0xe000000,channels);
     }
-    if(getenv("FP2_PWM")) add_ram("pwm-config-shadow",0xe002000,0x1000);
+    if (getenv("FP2_PWM")) {
+        if (getenv("FP2_CARD")) exposure_pwm_init(ic);
+        else add_ram("pwm-config-shadow",0xe002000,0x1000);
+    }
     if(getenv("FP2_DISPLAY")){
         MemoryRegion *dispbank=g_new0(MemoryRegion,1);
         memory_region_init_io(dispbank,NULL,&displayops,NULL,"display-register-test",sizeof(disp));

@@ -10,8 +10,8 @@ cc -O3 -Wall -Wextra icon-decode.c -o .build/icon-decode
 if ! grep -q 'Studio media journal' "$src/hw/sd/sd.c"; then
     patch -s -d "$src" -p1 < fp2-media.patch
 fi
-cp touch.inc rtc.inc settings.inc qr.inc jpeg.inc vip.inc "$src/hw/core/"
-cp wire.inc "$src/hw/core/wire.inc"
+cp phase.inc lens.inc touch.inc rtc.inc settings.inc qr.inc jpeg.inc vip.inc "$src/hw/core/"
+cp usb.inc wire.inc "$src/hw/core/"
 cp peripherals.inc "$src/hw/core/peripherals.inc"
 cp mailbox.inc "$src/hw/core/mailbox.inc"
 cp idmac.inc "$src/hw/core/idmac.inc"

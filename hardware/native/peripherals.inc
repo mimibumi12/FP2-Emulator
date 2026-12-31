@@ -5,8 +5,8 @@
 #include "wire.inc"
 
 static QEMUTimer *arm_poll;
-static qemu_irq transfer_irq, ready_irq;
-static uint32_t previous_ready, previous_transfer;
+static qemu_irq transfer_irq, ready_irq, rx_event_irq;
+static uint32_t previous_ready, previous_transfer, previous_rx_event;
 // USIO7: 1.01 uses one-byte exchanges in normal mode. The update
 // driver (+25a590/+25a300) clocks four bytes at a time via the same
 // data register. Keep the wire byte-serial: a queued word is not a
@@ -374,9 +374,41 @@ static void bank_event(FP2Bank *bank, hwaddr offset, unsigned size, bool write, 
 }
 #include "touch.inc"
 #include "rtc.inc"
+#include "lens.inc"
+
+// 1002 +2de408..44c: the EEF worker configures PWM0 A and an external
+// trigger. Without its first compare, +2de72c waits through the next
+// shot. IRQ 280 (+43a84 -> +d9df0) dispatches the original callback.
+static FP2Bank *exposure_pwm;
+static QEMUTimer *exposure_compare;
+static void exposure_elapsed(void *opaque)
+{
+    uint8_t *r=exposure_pwm->bytes;
+    uint32_t control=ldl_le_p(r+0x1c);
+    if ((control&0x8020)!=0x8020) return;
+    stl_le_p(r+0x1c,control|0x10);
+    qemu_irq_raise(exposure_pwm->irq);
+}
+
+static void exposure_write(uint32_t control)
+{
+    // Channel A: bit 5 enables the interrupt, bit 4 is the latched
+    // compare flag. +da1f4 clears it before calling +2dd330.
+    timer_del(exposure_compare);
+    qemu_irq_lower(exposure_pwm->irq);
+    stl_le_p(exposure_pwm->bytes+0x1c,control&~0x10u);
+    unsigned ticks=lduw_le_p(exposure_pwm->bytes+0x14);
+    if ((control&0x8030)==0x8030 && ticks) {
+        // Estimate from the divider-2 6750 count setup at +2de63c.
+        int64_t delay=((uint64_t)ticks*1000000+6749)/6750;
+        timer_mod(exposure_compare,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+delay);
+    }
+}
+
 static uint64_t fp_bank_read(void *opaque,hwaddr offset,unsigned size)
 {
     FP2Bank *bank=opaque;
+    if (bank==lm.bank && size==4 && offset==0x100) return lm_status();
     if (bank->base==0xe005400 && size==4 && fp_rtc.remaining) {
         if (offset==4) return 0x20;
         if (offset==0xc) {
@@ -628,53 +660,7 @@ static void audio_tick(void *opaque)
     audio_irq_update(lane,control);
 }
 
-// Default 1.01 device role, no host attached. Model only the command
-// sequence Linux issues to arm SETUP reception before an enumeration.
-// DWC3 register and TRB definitions: drivers/usb/dwc3/core.h.
-static uint32_t dwc_device_write(uint8_t *regs, unsigned offset, uint32_t value)
-{
-    static unsigned resources, configured;
-    static bool listening;
-    if (offset==0xc704) { // DCTL
-        if (value&(1u<<30)) {
-            resources=configured=0;
-            listening=false;
-            value&=~(1u<<30);
-        }
-        bool run=(value&(1u<<31)) && listening;
-        stl_le_p(regs+0xc70c,run ? 0 : 1u<<22); // DSTS.DEVCTRLHLT
-        if (run) fprintf(stderr,"DWC3 EP0 waiting for SETUP\n");
-        return value;
-    }
-    if (offset<0xc80c || offset>0xc87c || (offset&15)!=12) return value;
-    unsigned ep=(offset-0xc80c)/16;
-    uint32_t p0=ldl_le_p(regs+offset-4), p1=ldl_le_p(regs+offset-8);
-    if (ldl_le_p(regs+offset-12)) return value;
-    if (value==0x409 && !ep && !p0 && !p1) { // DEPSTARTCFG
-        resources=configured=0;
-        listening=false;
-    } else if (value==0x402 && p0==1 && !p1) { // SETTRANSFRESOURCE
-        resources|=1u<<ep;
-    } else if (value==0x401 && ep<2 && (resources&(1u<<ep)) &&
-               p0==0x1000 && p1==(0x500u|(ep<<25))) { // SETEPCONFIG
-        configured|=1u<<ep;
-    } else if (value==0x406 && !ep && configured==3 && ldl_le_p(regs+0xc720)==3 &&
-               p0==4 && !(p1&15) && p1>=0xe0000000 && p1<0xff000000) {
-        // STARTTRANSFER allocates resource 1. Leave the guest's SETUP
-        // TRB in hardware ownership. There is no host to send a packet.
-        uint8_t trb[16];
-        cpu_physical_memory_read(0x400000000ULL+p1,trb,sizeof(trb));
-        if (ldl_le_p(trb+8)!=8 || ldl_le_p(trb+12)!=0xc23) return value;
-        listening=true;
-        value|=1u<<16;
-    } else if (value==0x10c08 && !ep && !p0 && !p1 && listening) {
-        listening=false; // ENDTRANSFER on disconnect, no bytes transferred
-        fprintf(stderr,"DWC3 EP0 stopped before SETUP\n");
-    } else {
-        return value;
-    }
-    return value & ~(1u<<10); // command accepted, no transfer completion
-}
+#include "usb.inc"
 
 static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned size)
 {
@@ -683,6 +669,10 @@ static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned siz
         uint32_t status=ldl_le_p(bank->bytes)&~(uint32_t)value;
         stl_le_p(bank->bytes,status);
         if (!status) qemu_irq_lower(slot_irq);
+        return;
+    }
+    if (bank==exposure_pwm && offset==0x1c && size==4) {
+        exposure_write(value);
         return;
     }
     if (bank==sensor_regs && offset>=0x26000 && offset<0x27000) {
@@ -720,6 +710,7 @@ static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned siz
     if (dce_write(bank,offset,value,size) || b2r_write(bank,offset,value,size) ||
         rsz_write(bank,offset,value,size)) return;
     if (r2y_write(bank,offset,value,size)) return;
+    if (pblm_timer && bank==pblm && size==4 && pblm_write(offset,value)) return;
     if (sensor_write(bank,offset,value,size)) return;
     if (bank->base>=0x1e940000 && bank->base<=0x1ea00000 && offset==0x20004 && value==1) value=0;
     if (bank==pmc_adc) {
@@ -739,6 +730,7 @@ static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned siz
     if (wire && bank->base==0xdff3000 && offset==16) {
         exiu_pending&=~value;
         if (!(exiu_pending&16)) qemu_irq_lower(ready_irq);
+        if (!(exiu_pending&8)) qemu_irq_lower(rx_event_irq);
     }
     if (wire && bank->base==0xd151000 && offset<0x40 && size==4) {
         uint32_t enables=value>>16;
@@ -785,6 +777,8 @@ static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned siz
         value &= 0x000f000f;
     }
     stn_le_p(bank->bytes+offset,size,value);
+    if (bank==lm.bank && size==4 && offset==0x128) lm.fresh=true;
+    if (bank==lm.bank && size==4 && offset==0x130) lm_control(value);
     if (bank==vip && size==4) vip_write(offset,value);
     if (bank==audio_dmac && size==4 && offset>=0x20140 && offset<0x20180) {
         unsigned lane=(offset-0x20140)/32;
@@ -837,8 +831,23 @@ static FP2Bank *fp_bank(const char *label,hwaddr base,size_t size)
     memory_region_add_subregion(get_system_memory(),base,&bank->region);
     return bank;
 }
+static void exposure_pwm_init(DeviceState *ic)
+{
+    exposure_pwm=fp_bank("pwm",0xe002000,0x1000);
+    exposure_pwm->irq=qdev_get_gpio_in(ic,280-32);
+    exposure_compare=timer_new_ns(QEMU_CLOCK_VIRTUAL,exposure_elapsed,NULL);
+}
+
 static void arm_wire_poll(void *opaque)
 {
+    // The subcontroller pulses PE1 for a status change. Latch the edge
+    // independently of the PE2 serial handshake until EXIU clears it.
+    uint32_t events=wire_read(rx_event_pulses);
+    if (previous_rx_event!=events) {
+        previous_rx_event=events;
+        exiu_pending|=8;
+        qemu_irq_raise(rx_event_irq);
+    }
     uint32_t edges=wire_read(ready_edges);
     if (previous_ready!=edges) {
         bool rising=(uint32_t)(edges-previous_ready)>1 || (edges&1);
@@ -858,6 +867,7 @@ static void connect_pins(DeviceState *ic)
     open_wire();
     fp_bank("pin-lines",0xd151000,0x1000);
     ready_irq=qdev_get_gpio_in(ic,400-32);
+    rx_event_irq=qdev_get_gpio_in(ic,399-32);
     transfer_irq=qdev_get_gpio_in(ic,344-32);
     arm_poll=timer_new_ns(QEMU_CLOCK_VIRTUAL,arm_wire_poll,NULL);
     timer_mod(arm_poll,50000);
@@ -873,7 +883,7 @@ static void fp_devices(DeviceState *ic)
         fp_bank("pmc-peripheral",0xdff7800,0x400);
         fp_bank("pmc-config",0xdfff000,0x1000);
         fp_bank("ccu-aux",0xd154000,0x1000);
-        fp_bank("pmc-aux",0xdff2000,0x1000);
+        lm_init(ic,fp_bank("pmc-aux",0xdff2000,0x1000));
         fp_bank("pmc-pin",0xdff3000,0x1000);
         fp_bank("updown",0xe004000,0xc0);
         fp_bank("usio",0xe700000,0x70);
@@ -913,8 +923,17 @@ static void fp_devices(DeviceState *ic)
                 stl_le_p(dwc->bytes+0xc1a0,0x3132302a);
                 stl_le_p(dwc->bytes+0xc140,0x40204049);
             } else {
-                stl_le_p(dwc->bytes+0xc120,0x5533330a);
-                stl_le_p(dwc->bytes+0xc140,0);  // device
+                dwc_init(dwc,ic);
+                // Device role on the M20V USB31 wrapper. The DWC30
+                // workaround in the guest requires a different register map.
+                stl_le_p(dwc->bytes+0xc120,0x33310000);
+                stl_le_p(dwc->bytes+0xc1a0,0x3132302a);
+                stl_le_p(dwc->bytes+0xc140,64<<8);  // device, 64-bit RAM bus
+                stl_le_p(dwc->bytes+0xc15c,(2048u<<16)|2048u);
+                stl_le_p(dwc->bytes+0xc380,2048);
+                for (unsigned i=0;i<4;i++) {
+                    stl_le_p(dwc->bytes+0xc300+i*4,(i*512u<<16)|512u);
+                }
             }
             stl_le_p(dwc->bytes+0xc110,0x30c13004);
             stl_le_p(dwc->bytes+0xc144,1u<<15);  // one IRQ
@@ -976,7 +995,8 @@ static void fp_devices(DeviceState *ic)
                 ldc_irq=qdev_get_gpio_in(ic,380-32);
                 ldc_timer=timer_new_ns(QEMU_CLOCK_VIRTUAL,ldc_boundary,ldc->bytes+0x10000);
             }
-            fp_bank("im-aux-28",0x17280000,0x10000);
+            pblm=fp_bank("im-aux-28",0x17280000,0x10000);
+            if (sensor_regs) pblm_timer=timer_new_ns(QEMU_CLOCK_VIRTUAL,pblm_done,NULL);
             fp_bank("im-table",0x16640000,0x60000);
             if (sensor_regs) {
                 // Corresponding image LUT banks, located from 1002 pointer

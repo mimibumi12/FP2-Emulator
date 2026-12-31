@@ -21,6 +21,58 @@ static unsigned line;
 static uint8_t virtual_input[20];
 static QEMUTimer *pin_timer;
 
+/* Model inferred from the 1.01 RX firmware: PE3 services both PD
+ * controllers, PE4 services the charger. Keep PE3 high at idle in
+ * PIDR and the ICU so the first falling edge is visible. */
+static void rx_pd_irq(void)
+{
+    static bool high, initialized;
+    if (!wire) return;
+    bool idle=true;
+    for (unsigned i=0x25;i<=0x27;i+=2) {
+        uint8_t *pd=files[i];
+        for (unsigned j=4;j<=7;j++)
+            if (pd[j]&~pd[j+12]) idle=false;
+    }
+    if (initialized && high==idle) return;
+    initialized=true;
+    high=idle;
+    if (idle) virtual_input[14]&=~8u;
+    else virtual_input[14]|=8u;
+    qemu_set_irq(qdev_get_gpio_in(DEVICE(rx_icu),67),idle);
+}
+
+/* Local usb.host byte: bit 0 = lower 10G port (0x27), bit 1 = upper
+ * port (0x25). Model a standard downstream port without a PD contract.
+ * MAX77958 data sheet pp. 49-54. RX reports the two ports separately
+ * to the main CPU in its reply to the 0x25 serial query. */
+static void rx_usb_poll(void)
+{
+    static uint8_t previous;
+    uint8_t mask=0;
+    int fd=open("usb.host",O_RDONLY|O_NOFOLLOW);
+    if (fd>=0) {
+        ssize_t n=read(fd,&mask,1);
+        close(fd);
+        if (n!=1 || mask>3) return;
+    }
+    if (mask==previous) return;
+    for (unsigned port=0;port<2;port++) {
+        if (!((previous^mask)&(1u<<port))) continue;
+        bool plugged=mask&(1u<<port);
+        uint8_t *pd=files[port ? 0x25 : 0x27];
+        pd[0x08]=plugged ? 0x10 : 0; // VbADC: 5 V
+        pd[0x0a]=plugged ? 0x81 : 0; // VBUS present, SDP
+        pd[0x0c]=plugged ? 0x51 : 0; // CC1, default current, sink
+        pd[0x04]|=0x32; // VBUSDetI, VbADCI, ChgTypI
+        pd[0x05]|=0x0d; // CCPinStatI, CCIStatI, CCStatI
+        fprintf(stderr,"RX_USB %s %s\n",port?"AUX":"10G",plugged?"attached":"detached");
+    }
+    wire_set(usb_ports,mask);
+    previous=mask;
+    rx_pd_irq();
+}
+
 static void rx_edge(void *unused)
 {
     unsigned port=line<=1 ? 3 : 14;
@@ -110,8 +162,14 @@ static void rx_wire_step(void)
 }
 static void rx_wire_poll(void *opaque)
 {
+    static int64_t next_usb;
+    int64_t now=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     rx_wire_step();
-    timer_mod(wire_poll,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+50000);
+    if (now>=next_usb) {
+        next_usb=now+20000000;
+        rx_usb_poll();
+    }
+    timer_mod(wire_poll,now+50000);
 }
 static uint64_t rx_io_read(void *opaque, hwaddr addr, unsigned size)
 {
@@ -137,8 +195,10 @@ static uint64_t rx_io_read(void *opaque, hwaddr addr, unsigned size)
         }
         uint8_t reg=position[target]++;
         uint8_t data=files[target][reg];
-        if ((target==0x25 || target==0x27) && reg>=4 && reg<=7)
+        if ((target==0x25 || target==0x27) && reg>=4 && reg<=7) {
             files[target][reg]=0; // MAX77958 UIC_INT family, read-to-clear
+            rx_pd_irq();
+        }
         rx_regs[0x8309]&=~0x20;
         if (rx_regs[0x8301]&0x80)
             timer_mod(riic_byte_timer,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+90000);
@@ -234,6 +294,10 @@ static void rx_io_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
         fprintf(stderr,"RXW %05x %u %x\n",0x80000+(unsigned)addr,size,(unsigned)val);
         traced[addr]+=2;
     }
+    if (wire && addr==0xc02e && (rx_regs[0xc00e]&2) &&
+        (val&2) && !(rx_regs[addr]&2)) {
+        wire_count(rx_event_pulses);
+    }
     if (wire && addr==0xc02e && (rx_regs[0xc00e]&4)) {
         uint32_t level=(val>>2)&1;
         if (level!=wire_read(ready)) {
@@ -323,6 +387,8 @@ static void rx_io_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
                     pd[0x04]|=0x80; // APCmdResI
                 }
             }
+            if ((target==0x25 || target==0x27) &&
+                (reg==0x41 || (reg>=0x10 && reg<=0x13))) rx_pd_irq();
             static unsigned writes;
             if (writes++<64) fprintf(stderr,"RX_REG %02x %02x %02x\n",target,reg,(unsigned)val);
         }

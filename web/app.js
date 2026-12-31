@@ -5,6 +5,8 @@ import {createFirmware} from './firmware.js'
 import {detailLCD} from './lcd_back.js'
 import {createInspector} from './inspect.js'
 import {createBattery} from './battery.js'
+import {createLensControls} from './lens.js'
+import {createUSB} from './usb.js'
 import {strapMotion} from './lugs.js'
 import {unlock,sound,buttonSound} from './mechanics.js'
 import * as T from './vendor/three.module.min.js'
@@ -76,7 +78,7 @@ function sun(x,y,z,color,power){
 sun(-3,6,4,0xfffdfa,2.15);sun(3,1,4,0xe2ecff,.88);sun(-3,3,-3,0xffffff,1.95)
 sun(-2,-5,-2,0xfffdfa,1.25)
 const model=new T.Group()
-let battery,swing,lockPin
+let battery,swing,lockPin,usb
 let batteryPresent=true,switchOn=true
 const contactQueue=[]
 model.scale.setScalar(1000)
@@ -161,30 +163,88 @@ function mountScreen(root){
  setTilt(0)
 }
 const boundsPoints=[],movingBounds=[],projection=new T.Matrix4(),projected=new T.Vector3()
-// Keep the body pivot fixed. An extended LCD can stick out past the
-// viewport, so only then translate the frame to center the full outline.
+let lens,lensMounted=false,lensLoading=false,lensDepth=0
+const lensBounds=[]
+const lensControls=createLensControls(post,poll,()=>{
+ dirty=true
+ if(tip.dataset.ring)tip.textContent=ringLabel()
+},toast)
+// The board reports the attached peripheral, independently of whether
+// the guest has finished identifying it. Never derive this from LCD pixels.
+function updateLens(name){
+ const mounted=name==='S-R1840'
+ if(mounted===lensMounted)return
+ lensMounted=mounted
+ if(!mounted&&tip.dataset.ring)clearHover()
+ dirty=true
+ if(lens){lens.visible=mounted;return}
+ if(!mounted||lensLoading)return
+ lensLoading=true
+ new GLTFLoader().load('/lens/S-R1840.glb',g=>{
+  lensLoading=false
+  lens=g.scene
+  // STEP optical axis (0,0), steel flange at z=-20 mm, in model.glb's
+  // centred, metre-scale axes. The lens origin is its mating surface.
+  lens.position.set(.01525,-.00045,.021355)
+  model.add(lens)
+  lens.updateWorldMatrix(true,true)
+  const anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy())
+  lens.traverse(o=>{
+   if(!o.isMesh)return
+   if(o.material.map)o.material.map.anisotropy=anisotropy
+   const pos=o.geometry.attributes.position
+   for(let i=0;i<pos.count;i+=Math.max(1,Math.floor(pos.count/96))){
+    const point=V().fromBufferAttribute(pos,i).applyMatrix4(o.matrixWorld)
+    lensBounds.push(point)
+    lensDepth=Math.max(lensDepth,-point.z)
+   }
+  })
+  lens.visible=lensMounted
+  // Retain the widest outline for framing while the barrel telescopes,
+  // so the user's contact point stays still throughout the drag.
+  lensControls.bind(lens)
+  dirty=true
+ },undefined,e=>{
+  lensLoading=false
+  console.error(e)
+  if(lensMounted)toast('无法载入镜头模型，请检查 S-R1840.glb')
+ })
+}
+// Keep the rotation pivot fixed and frame the projected outline when
+// the lens or extended LCD reaches beyond the camera body.
 function frameBody(){
  camera.clearViewOffset()
- if(!tilt||!boundsPoints.length)return
+ if((!tilt&&!lens?.visible)||!boundsPoints.length)return
  panel.updateWorldMatrix(true,false);support.updateWorldMatrix(true,false)
  for(const [v,local,part] of movingBounds)v.copy(local).applyMatrix4(part.matrixWorld)
  projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
  let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity
- for(const v of boundsPoints){
+ function include(v){
   projected.copy(v).applyMatrix4(projection)
   x0=Math.min(x0,projected.x);x1=Math.max(x1,projected.x)
   y0=Math.min(y0,projected.y);y1=Math.max(y1,projected.y)
  }
- camera.setViewOffset(width,height,width*(x0+x1)/4,-height*(y0+y1)/4,width,height)
+ boundsPoints.forEach(include)
+ let fit=1
+ if(lens?.visible){
+  lensBounds.forEach(include)
+  const available=height-2*clamp(height*.11,78,112)
+  fit=Math.min(1,1.82*zoom/(x1-x0),1.9*zoom*available/(height*(y1-y0)))
+  camera.zoom*=fit
+ }
+ camera.setViewOffset(width,height,fit*width*(x0+x1)/4,-fit*height*(y0+y1)/4,width,height)
 }
 // The same physical model is rendered twice. Both projections use canvas
 // coordinates, including for ray casting and drags across the dividing line.
 function layoutViews(){
  const bar=clamp(height*.11,78,112)
  const margin=battery?.margin()||0
- const scale=Math.min((height-2*bar)/121,width*(.90-.13*margin)/125)
- splitY=Math.round(height/2-13*scale)
- function place(view,centerY,top){
+ // Preserve a larger rear LCD for touch input in the two-view layout.
+ const topRatio=lens?.visible ? .72 : 1
+ const topSpan=lens?.visible?(lensDepth+27)*topRatio:47.5
+ const scale=Math.min((height-2*bar)/(topSpan+73.5),width*(.90-.13*margin)/125)
+ splitY=Math.round((height+(topSpan-73.5)*scale)/2)
+ function place(view,centerY,top,scale){
   view.left=-width/(2*scale);view.right=-view.left
   view.left-=width*.085*margin/scale;view.right-=width*.085*margin/scale
   view.top=centerY/scale;view.bottom=view.top-height/scale
@@ -192,12 +252,12 @@ function layoutViews(){
   view.up.set(0,top?0:1,top?-1:0)
   view.lookAt(0,0,0);view.updateProjectionMatrix();view.updateMatrixWorld()
  }
- place(topCamera,splitY-25*scale,true)
+ place(topCamera,splitY-25*scale*topRatio,true,scale*topRatio)
  // Leave room below the rear view for a part aligned with the base.
  const reach=battery?.reach()||0
  const bottomScale=Math.min(scale,(height-bar-splitY)/128)
  const factor=1+reach*(bottomScale/scale-1)
- place(backCamera,splitY+38*scale*factor,false)
+ place(backCamera,splitY+38*scale*factor,false,scale)
  backCamera.left/=factor;backCamera.right/=factor
  backCamera.top/=factor;backCamera.bottom/=factor
  backCamera.updateProjectionMatrix()
@@ -243,7 +303,7 @@ function changeView(mode,reset=false){
  camera=mode==='lcd'?backCamera:orbitCamera
  document.body.dataset.view=mode
  if(presets[mode]){
-  const [a,b]=presets[mode]
+  const [a,b]=mode==='front'&&lensMounted?[PI-.56,.285]:presets[mode]
   ty=a+Math.round((yaw-a)/(PI*2))*PI*2;tp=b
  }
  if(reset)targetZoom=1
@@ -332,6 +392,8 @@ function assemble(root){
    o.material.envMapIntensity=.09
   }
  })
+ usb=createUSB(root)
+ syncCables()
  battery=createBattery(root,sound,batteryContact,sdContact)
  if(!sdPresent)battery.restoreSD(false)
  if(!batteryPresent)battery.restoreRemoved()
@@ -366,6 +428,7 @@ function tick(now){
   lockPin.position.z=-.00110*pieces.get('LENS_RELEASE').amount
   if(swing(delta,yaw,pitch,pose==='lcd'))dirty=true
   if(battery.update(delta))dirty=true
+  if(usb.update(delta,yaw,pitch,pose==='lcd'))dirty=true
   updateCardAccess()
  }
  powerDisplay.update(now,pose==='lcd')
@@ -444,6 +507,10 @@ function pointing(x,y){
  ray.setFromCamera(pointer,view)
  const compartment=view!==topCamera&&battery.hit(ray)
  if(compartment)return compartment
+ const connector=usb.hit(ray)
+ if(connector)return connector
+ const lensPart=!transition&&lensControls.hit(ray)
+ if(lensPart)return lensPart
  // Hit volumes share the STEP pivots. Test camera-facing surfaces only.
  let best=null
  for(const [name,p] of pieces){
@@ -503,25 +570,51 @@ function lift(){
  press.mode='lifted'
 }
 function clearHover(){
+ delete tip.dataset.ring
  tip.style.opacity=0;canvas.style.cursor=pose==='lcd'?'default':'grab'
+}
+function ringLabel(){
+ return t('变焦环 · 拖动或滚动')+' · '+lensControls.focal/10+' mm'
+}
+function ringHint(e){
+ tip.dataset.ring='1'
+ tip.textContent=ringLabel()
+ canvas.style.cursor=press?'grabbing':'grab'
+ placeHint(e)
 }
 function hint(e){
  const n=pointing(e.clientX,e.clientY)
+ if(n==='ZOOM_RING')return ringHint(e)
+ delete tip.dataset.ring
+ if(n==='LENS_AF'){
+  canvas.style.cursor='pointer'
+  tip.textContent=t(lensControls.af?'点击切换至 MF':'点击切换至 AF')
+  return placeHint(e)
+ }
  if(!n || n==='LCD'){
   clearHover()
   if(n==='LCD')canvas.style.cursor=panelPoint(e)?'pointer':pose==='lcd'?'zoom-out':'ns-resize'
   return
  }
  canvas.style.cursor='pointer'
- tip.textContent=t(labels[n])+(parkedHit(n)?' · '+t('点击查看，拖回安装'):'')
+ tip.textContent=usbSockets[n]?
+  usbSockets[n].name+' · '+t(usbPorts&usbSockets[n].bit?'点击拔出数据线':'点击插入数据线'):
+  t(labels[n])+(parkedHit(n)?' · '+t('点击查看，拖回安装'):'')
+ placeHint(e)
+}
+function placeHint(e){
  tip.style.left=clamp(e.clientX+18,10,width-tip.offsetWidth-12)+'px'
  tip.style.top=clamp(e.clientY-42,15,height-46)+'px'
  tip.style.opacity='1'
 }
 let queue=Promise.resolve(),sending=false,pending=''
 async function post(path,body=''){
- const response=await fetch('/api/'+path,{method:'POST',body,headers:{'Content-Type':path==='sd'?'application/octet-stream':'text/plain'},
+ const response=await fetch('/api/'+path,{method:'POST',body,headers:{'Content-Type':path==='sd'?'application/octet-stream':path==='usb'?'application/json':'text/plain'},
   signal:AbortSignal.timeout(path==='sd'?60000:path==='key'||path==='touch'?1800:20000)})
+ if(!response.ok&&path==='usb'){
+  const data=await response.json().catch(()=>null)
+  throw Error(data?.error||'USB 连接未同步，请重试')
+ }
  if(response.status===429)throw new Error('按键过快，请稍后再试')
  if(!response.ok&&(path==='firmware'||path==='sd'||path==='sd-contact')){
   const data=await response.json().catch(()=>null)
@@ -530,10 +623,51 @@ async function post(path,body=''){
  if(!response.ok)throw new Error('操作未送达，请检查固件状态')
  return response
 }
+// The board uses the low bit for connector 2 (the 10G socket).
+const usbSockets={USB_10G:{name:'USB-C 10G',port:2,bit:1},USB_AUX:{name:'USB-C',port:1,bit:2}}
+let usbPorts=0,usbReader=false,usbRevision=0,usbQueue=Promise.resolve()
+const usbPending=new Set()
+function syncCables(){
+ for(const [key,{bit}] of Object.entries(usbSockets))usb?.setConnected(key,!!(usbPorts&bit))
+}
+function updateUSB(info){
+ if(Number.isInteger(info.usbPorts)&&usbPorts!==info.usbPorts){
+  usbPorts=info.usbPorts
+  syncCables()
+  clearHover()
+ }
+ if(typeof info.usbReader==='boolean')usbReader=info.usbReader
+}
+function toggleUSB(key){
+ if(usbPending.has(key)||transition)return
+ const {port,bit}=usbSockets[key],connected=!(usbPorts&bit)
+ usbPending.add(key)
+ usbQueue=usbQueue.then(async()=>{
+  try{
+   const info=await (await post('usb',JSON.stringify({port,connected}))).json()
+   updateUSB(info)
+   if(!Number.isInteger(info.usbPorts)||!!(usbPorts&bit)!==connected)throw Error('USB 连接未同步，请重试')
+   if(!connected||usbReader||transition)return
+   if(key==='USB_AUX')return toast('读取 SD 卡请连接标有 10G 的接口')
+   if(state==='running'){
+    if(!press&&pose==='free'&&!$('dialog[open]')){
+     setTilt(0)
+     changeView('rear',true)
+    }
+    toast('在机背选择「储存装置 (SD卡)」即可查看目录',4200)
+   }else toast('开机后在机背选择「储存装置 (SD卡)」',4200)
+  }catch(e){toast(e.message,3600)}
+  finally{
+   usbPending.delete(key)
+   ++usbRevision
+  }
+ })
+}
 let sdPresent=true,sdSync=0,sdPending=false,sdQueue=Promise.resolve()
 function updateCardAccess(){
  const detached=!sdPresent&&!sdPending&&battery?.cardParked()&&state!=='setup'
- media.cardAccess(!!detached)
+ const reader=usbReader&&sdPresent&&!sdPending&&state==='running'
+ media.cardAccess(!!detached||reader,reader)
 }
 function sdContact(present){
  sdPresent=present;sdPending=true
@@ -630,7 +764,7 @@ async function syncContacts(){
  if(transition)return
  transition=true
  try{
-  await Promise.all([queue,panelQueue,sdQueue])
+  await Promise.all([queue,panelQueue,sdQueue,usbQueue])
   while(contactQueue.length){
    const bits=contactQueue.shift()
    const result=await (await post('battery',bits)).json()
@@ -682,7 +816,7 @@ async function power(force,id,sd){
  }
  if(!sd)reset()
  try{
-   await Promise.all([queue,panelQueue,sdQueue])
+   await Promise.all([queue,panelQueue,sdQueue,usbQueue])
    const r=await post(path,sd||id)
    if(contactQueue.length)return
    if(sd)reset()
@@ -711,6 +845,7 @@ async function power(force,id,sd){
 }
 function action(n,axis){
  if(!n)return
+ if(usbSockets[n])return toggleUSB(n)
  mechanical(n,axis)
  if(n==='POWER'){sound(switchOn?'cine':'still');return power(false)}
  if(n==='LENS_RELEASE')return
@@ -744,7 +879,8 @@ async function poll(){
  if(transition||document.hidden||pollRequest)return
  clearTimeout(pollTimer)
  const ticket=revision,start=performance.now()
- const cardRevision=sdSync
+ const zoomRevision=lensControls.revision
+ const cardRevision=sdSync,cableRevision=usbRevision
  const request=pollRequest=new AbortController()
  const options={cache:'no-store',signal:request.signal}
  const timeout=setTimeout(()=>request.abort(),4000)
@@ -756,6 +892,9 @@ async function poll(){
   const snapshot=r.headers.get('X-FP2-State')
   const info=snapshot?JSON.parse(snapshot):await r.json()
   if(ticket!==revision)return
+  updateLens(info.lens)
+  lensControls.sync(info,zoomRevision)
+  if(cableRevision===usbRevision&&!usbPending.size&&cardRevision===sdSync)updateUSB(info)
   if(cardRevision===sdSync&&!sdPending&&typeof info.sdPresent==='boolean'&&sdPresent!==info.sdPresent){
    sdPresent=info.sdPresent;battery?.restoreSD(sdPresent);dirty=true
   }
@@ -856,6 +995,18 @@ canvas.addEventListener('pointerdown',e=>{
  const hit=pointing(e.clientX,e.clientY)
  const d=keyName(hit)?.startsWith('DIAL_')?keyName(hit):''
  press={hit,x:e.clientX,y:e.clientY,ox:ty,oy:tp,mode:'click',id:e.pointerId,d,view:viewAt(e.clientY)}
+ if(hit==='ZOOM_RING'){
+  press.mode='zoom'
+  press.turn=lensControls.start(press.view,width,height)
+  canvas.setPointerCapture(e.pointerId)
+  ringHint(e)
+  return
+ }
+ if(hit==='LENS_AF'){
+  canvas.setPointerCapture(e.pointerId)
+  clearHover()
+  return
+ }
  if(hit.startsWith('BATTERY_')){
   unlock()
   press.mode='battery'
@@ -892,7 +1043,7 @@ canvas.addEventListener('pointerdown',e=>{
  }
  if(hit)unlock()
  if(d)startDial(e)
- else if(hit&&hit!=='LCD'&&!pieces.get(hit)?.slide){
+ else if(hit&&!usbSockets[hit]&&hit!=='LCD'&&!pieces.get(hit)?.slide){
   press.releaseSound=buttonSound(hit)
  }
  if(hit==='POWER'||hit==='MODE_SWITCH'){
@@ -912,7 +1063,7 @@ canvas.addEventListener('pointerdown',e=>{
   hold=hit
   return action(hit)
  }
- if(hit&&hit!=='LCD'&&hit!=='POWER'&&hit!=='MODE_SWITCH'&&!d){
+ if(hit&&!usbSockets[hit]&&hit!=='LCD'&&hit!=='POWER'&&hit!=='MODE_SWITCH'&&!d){
    hold=hit;mechanical(hit)
  }
 })
@@ -931,6 +1082,14 @@ canvas.addEventListener('pointermove',e=>{
   return
  }
  const dx=e.clientX-press.x,dy=e.clientY-press.y
+ if(press.mode==='zoom'){
+  if(Math.hypot(dx,dy)>2||press.moved){
+   press.moved=true
+   press.turn(dx,dy)
+  }
+  ringHint(e)
+  return
+ }
  if(press.mode==='battery'){
   if(Math.hypot(dx,dy)>4)press.moved=true
   if(press.moved&&press.part){
@@ -994,6 +1153,7 @@ function release(e){
  if(!press||press.id!==e.pointerId)return
  lift()
  const p=press
+ if(p.mode==='zoom'&&e.type==='pointerup'&&p.moved)p.turn(e.clientX-p.x,e.clientY-p.y)
  if(p.mode==='dial'&&e.type==='pointerup')dragDial(e)
  const commit=p.armed&&e.type==='pointerup'&&!fullPress.hidden&&fullTarget(e)
  endShutter()
@@ -1018,9 +1178,13 @@ function release(e){
  }
  const switched=p.mode==='toggle'&&Number(p.fraction>=.5)!==p.start
  p.releaseSound?.(commit)
+ if(p.hit==='LENS_AF'){
+  if(e.type==='pointerup'&&p.mode==='click'&&pointing(e.clientX,e.clientY)===p.hit)lensControls.toggle()
+  dirty=true;clearHover();return
+ }
  if(e.type==='pointerup'&&p.hit&&(p.mode==='click'||switched)){
   if(directions.includes(p.hit))buttonSound('direction')()
-  action(p.hit,p.axis)
+  if(!usbSockets[p.hit]||pointing(e.clientX,e.clientY)===p.hit)action(p.hit,p.axis)
  }
  dirty=true
  clearHover()
@@ -1039,6 +1203,10 @@ canvas.addEventListener('wheel',e=>{
  if(press)return
  const n=keyName(pointing(e.clientX,e.clientY))
  const d=Math.abs(e.deltaY)>Math.abs(e.deltaX)?e.deltaY:e.deltaX
+ if(n==='ZOOM_RING'&&!e.ctrlKey){
+  lensControls.wheel(d)
+  return ringHint(e)
+ }
  if(parkedHit(n)){
   if(d<0)inspector.open(n)
   return
@@ -1052,7 +1220,10 @@ canvas.addEventListener('gesturestart',e=>{
  const key=pointing(e.clientX,e.clientY)
  if(parkedHit(key)&&inspector.open(key))e.preventDefault()
 })
-function help(){dialog.open?dialog.close():dialog.showModal()}
+function help(){
+ $('#lensHelp').hidden=!lens?.visible||lensControls.focal===null
+ dialog.open?dialog.close():dialog.showModal()
+}
 $('#fullscreen').onclick=()=>{
  if(desktop)desktop.postMessage('fullscreen')
  else if(document.fullscreenElement)document.exitFullscreen()

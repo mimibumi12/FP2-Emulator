@@ -134,8 +134,58 @@ static void sensor_stat_update(void)
         uint8_t *a=r+0x26a00+i*0x100;
         pending|=ldl_le_p(a+0x1c)&ldl_le_p(a+0x20)&1;
     }
+    pending|=ldl_le_p(r+0x20060)&ldl_le_p(r+0x20068)&0x4000;
     qemu_set_irq(sensor_stat_irq,pending!=0);
 }
+// With an electronic lens fitted, entering USB storage drains the PAS
+// queue. PBLM is started separately (1002 0xb6a4c), even when live view
+// is stopping. Its completion shares IRQ199 (0xa646c, 0x3a2760). Model
+// completion latency, not a focus measurement or a change to image data.
+static FP2Bank *pblm;
+static QEMUTimer *pblm_timer;
+static void pblm_update(void)
+{
+    uint8_t *r=pblm->bytes+0x4000, *status=sensor_regs->bytes+0x20060;
+    bool pending=ldl_le_p(r+0x24)&ldl_le_p(r+0x2c)&1;
+    stl_le_p(status,(ldl_le_p(status)&~0x4000u)|(pending?0x4000:0));
+    sensor_stat_update();
+}
+
+static void phase_measure(const uint8_t *regs);
+static void contrast_measure(uint8_t *af);
+static void contrast_tiles(int channel);
+
+static void pblm_done(void *opaque)
+{
+    uint8_t *r=pblm->bytes+0x4000;
+    phase_measure(r);
+    stl_le_p(r+4,0);
+    stl_le_p(r+0x20,1);
+    stl_le_p(r+0x24,ldl_le_p(r+0x24)|1);
+    pblm_update();
+}
+
+static bool pblm_write(unsigned offset,uint32_t value)
+{
+    uint8_t *r=pblm->bytes;
+    switch (offset) {
+    case 0x4004:
+        stl_le_p(r+offset,value);
+        if (value&1) timer_mod(pblm_timer,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+150000);
+        else timer_del(pblm_timer);
+        return true;
+    case 0x4028: // ISR acknowledges with W1C before the callback.
+        stl_le_p(r+0x4024,ldl_le_p(r+0x4024)&~value);
+        break;
+    case 0x402c:
+        stl_le_p(r+offset,value);
+        break;
+    default: return false;
+    }
+    pblm_update();
+    return true;
+}
+
 static void sensor_stat_tick(void)
 {
     uint8_t *r=sensor_regs->bytes;
@@ -146,6 +196,8 @@ static void sensor_stat_tick(void)
         uint8_t *af=r+0x22000+i*0x2000;
         if ((ldl_le_p(af)&3)==1 && (ldl_le_p(af+8)&1)) {
             stl_le_p(af+12,ldl_le_p(af+12)|1);
+            contrast_measure(af);
+            contrast_tiles(i);
             active|=1u<<(10+i);
         }
     }
