@@ -6,9 +6,10 @@ import {detailLCD} from './lcd_back.js'
 import {createInspector} from './inspect.js'
 import {createBattery} from './battery.js'
 import {createLensControls} from './lens.js'
+import {createLensTray} from './lens_tray.js'
 import {createUSB} from './usb.js'
 import {strapMotion} from './lugs.js'
-import {unlock,sound,buttonSound} from './mechanics.js'
+import {unlock,sound,buttonSound,syncSpeaker} from './mechanics.js'
 import * as T from './vendor/three.module.min.js'
 import {GLTFLoader} from './vendor/loaders/GLTFLoader.js'
 import {RoomEnvironment} from './vendor/RoomEnvironment.js'
@@ -79,6 +80,69 @@ sun(-3,6,4,0xfffdfa,2.15);sun(3,1,4,0xe2ecff,.88);sun(-3,3,-3,0xffffff,1.95)
 sun(-2,-5,-2,0xfffdfa,1.25)
 const model=new T.Group()
 let battery,swing,lockPin,usb
+let recNotify=true
+const recLights=[]
+// The four STEP lenses share one GLB primitive. Split indices at the
+// physical locations of part 28 (top REC) and 11 (front tally), keeping
+// the charge and media-access lenses on the original unlit material.
+function bindRecordLights(mesh){
+ const g=mesh.geometry,position=g.attributes.position
+ const groups=[[],[],[]]
+ for(let i=0;i<g.index.count;i+=3){
+  const a=g.index.getX(i),y=position.getY(a),z=position.getZ(a)
+  const lamp=y>.034?1:y>.027&&z>.015?2:0
+  groups[lamp].push(a,g.index.getX(i+1),g.index.getX(i+2))
+ }
+ if(groups.some(indices=>!indices.length))return
+ const glass=mesh.material,materials=[glass]
+ const tex=document.createElement('canvas')
+ tex.width=tex.height=64
+ const pen=tex.getContext('2d'),fade=pen.createRadialGradient(32,32,0,32,32,32)
+ fade.addColorStop(0,'rgba(255,30,8,.95)')
+ fade.addColorStop(.22,'rgba(255,8,0,.65)')
+ fade.addColorStop(.48,'rgba(255,0,0,.21)')
+ fade.addColorStop(1,'rgba(255,0,0,0)')
+ pen.fillStyle=fade;pen.fillRect(0,0,64,64)
+ const map=new T.CanvasTexture(tex)
+ map.colorSpace=T.SRGBColorSpace
+ for(const name of ['REC top','REC front']){
+  const lamp=glass.clone()
+  lamp.name=name
+  lamp.emissive.setHex(0xff0802)
+  lamp.emissiveIntensity=0
+  // A small, depth-tested spill on the face around the actual lens.
+  const face=new T.Box3()
+  for(const i of groups[materials.length])face.expandByPoint(V().fromBufferAttribute(position,i))
+  const glow=new T.Mesh(new T.PlaneGeometry(.0065,.0065),new T.MeshBasicMaterial({
+   map,transparent:true,depthWrite:false,toneMapped:false,blending:T.AdditiveBlending
+  }))
+  glow.name=name+' glow'
+  face.getCenter(glow.position)
+  if(name==='REC top'){
+   glow.rotation.x=-PI/2
+   glow.position.y=face.max.y+.00015
+  }else glow.position.z=face.max.z+.00015
+  glow.visible=false
+  mesh.add(glow)
+  recLights.push({lamp,glow})
+  materials.push(lamp)
+ }
+ g.clearGroups()
+ g.setIndex(groups.flat())
+ let first=0
+ groups.forEach((indices,slot)=>{
+  g.addGroup(first,indices.length,slot)
+  first+=indices.length
+ })
+ mesh.material=materials
+}
+function updateRecordLights(){
+ recLights.forEach(({lamp,glow})=>{
+  glow.visible=media.recording()&&(recNotify||lamp.name==='REC top')
+  lamp.emissiveIntensity=glow.visible?2.5:0
+ })
+ dirty=true
+}
 let batteryPresent=true,switchOn=true
 const contactQueue=[]
 model.scale.setScalar(1000)
@@ -107,6 +171,7 @@ let pose='rear',yaw=presets.rear[0],pitch=presets.rear[1],ty=yaw,tp=pitch,zoom=1
 let dirty=true,loaded=false,state='',lastFrame=-1,transition=false,revision=0
 let width,height,orbitScale,hold='',press=null,wheelAt=0
 const frameTarget=V(),pointer=V(),ray=new T.Raycaster()
+const pans=new Map([orbitCamera,topCamera,backCamera].map(view=>[view,new T.Vector2()]))
 const panel=new T.Group(),support=new T.Group(),axisX=V(1,0,0)
 const hinge=V(),link=V(),pinAtRest=V(),glass=V(),worldScale=V(-1000,1000,-1000)
 let tilt=0,rest=PI/4,ratio=1/3,flexLCD
@@ -163,22 +228,77 @@ function mountScreen(root){
  setTilt(0)
 }
 const boundsPoints=[],movingBounds=[],projection=new T.Matrix4(),projected=new T.Vector3()
-let lens,lensMounted=false,lensLoading=false,lensDepth=0
+let lens,lensTray,lensMounted=false,lensLoading=false,lensDepth=0
+let bodyReady=false,kitAvailable=null
+const parts={detached:key=>key==='LENS'?lensTray?.detached:battery.detached(key)}
+model.visible=false
+function reveal(){
+ if(loaded||!bodyReady||kitAvailable===null||lensLoading)return
+ resize()
+ loaded=model.visible=dirty=true
+ $('#loading').hidden=true
+}
+const lensSpace=()=>kitAvailable&&lensTray?lensTray.margin():0
+const traySpace=()=>Math.max(lensSpace(),battery?.margin()||0)
 const lensBounds=[]
 const lensControls=createLensControls(post,poll,()=>{
  dirty=true
- if(tip.dataset.ring)tip.textContent=ringLabel()
-},toast)
+ if(tip.dataset.ring){
+  const text=ringLabel()
+  if(tip.textContent!==text)tip.textContent=text
+ }
+},toast,sound)
+// Keep the same room for the lenses, with feathered photographic
+// softboxes. They stay in world space as the camera or lens turns.
+function lensEnvironment(renderer){
+ const bake=new T.PMREMGenerator(renderer)
+ const room=new RoomEnvironment()
+ room.rotation.y=studio.rotation.y
+ const lights=new T.Group()
+ function softbox(x,y,z,w,h,roll,power){
+  const panel=new T.PlaneGeometry(w,h,20,10)
+  const uv=panel.attributes.uv,colors=[]
+  for(let i=0;i<uv.count;i++){
+   const u=uv.getX(i)*2-1,v=uv.getY(i)*2-1
+   const level=power*(1-u*u)*(1-v*v)**2*(1-.65*u)
+   colors.push(level,level,level)
+  }
+  panel.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  const light=new T.Mesh(panel,new T.MeshBasicMaterial({vertexColors:true}))
+  light.position.set(x,y,z)
+  light.lookAt(0,0,0)
+  light.rotateZ(roll)
+  lights.add(light)
+ }
+ for(const side of [-1,1]){
+  softbox(-side*1.66,1.48,8*side,4.05,1.30,-.48,42)
+  softbox( side*2.51,-2.2,8*side,3.6,1.1,-.27,19)
+  softbox(7*side,-2.4,-3.1,3.7,1.28,.48,19)
+  softbox(6*side,1.1,4.2,3.6,.94,-.12,14)
+ }
+ room.attach(lights)
+ const {texture}=bake.fromScene(room,.014)
+ room.dispose()
+ bake.dispose()
+ return texture
+}
+
 // The board reports the attached peripheral, independently of whether
 // the guest has finished identifying it. Never derive this from LCD pixels.
-function updateLens(name){
- const mounted=name==='S-R1840'
- if(mounted===lensMounted)return
- lensMounted=mounted
- if(!mounted&&tip.dataset.ring)clearHover()
+function updateLens(info){
+ const available=info.lens==='S-R1840',mounted=available&&info.lensMounted!==false
+ if(available===kitAvailable&&mounted===lensMounted)return
+ kitAvailable=available;lensMounted=mounted
+ if(!mounted)clearHover()
  dirty=true
- if(lens){lens.visible=mounted;return}
- if(!mounted||lensLoading)return
+ if(lens){
+  lens.visible=available
+  lensTray.visible(available)
+  lensTray.sync(mounted)
+  return
+ }
+ if(!available)return reveal()
+ if(lensLoading)return
  lensLoading=true
  new GLTFLoader().load('/lens/S-R1840.glb',g=>{
   lensLoading=false
@@ -189,8 +309,16 @@ function updateLens(name){
   model.add(lens)
   lens.updateWorldMatrix(true,true)
   const anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy())
+  let glassMap
   lens.traverse(o=>{
    if(!o.isMesh)return
+   // The front stack and rear coating carry KHR_materials_iridescence.
+   // The detached inspector clones these meshes with shared materials.
+   if(o.material.iridescence>0){
+    glassMap??=lensEnvironment(renderer)
+    o.material.envMap=glassMap
+    o.material.envMapIntensity=1.13
+   }
    if(o.material.map)o.material.map.anisotropy=anisotropy
    const pos=o.geometry.attributes.position
    for(let i=0;i<pos.count;i+=Math.max(1,Math.floor(pos.count/96))){
@@ -199,13 +327,17 @@ function updateLens(name){
     lensDepth=Math.max(lensDepth,-point.z)
    }
   })
-  lens.visible=lensMounted
+  lens.visible=kitAvailable
   // Retain the widest outline for framing while the barrel telescopes,
   // so the user's contact point stays still throughout the drag.
   lensControls.bind(lens)
+  lensTray=createLensTray(scene,lens,lensBounds,lensMounted,post,poll,toast,sound)
+  lensTray.visible(kitAvailable)
+  reveal()
   dirty=true
  },undefined,e=>{
   lensLoading=false
+  reveal()
   console.error(e)
   if(lensMounted)toast('无法载入镜头模型，请检查 S-R1840.glb')
  })
@@ -214,7 +346,8 @@ function updateLens(name){
 // the lens or extended LCD reaches beyond the camera body.
 function frameBody(){
  camera.clearViewOffset()
- if((!tilt&&!lens?.visible)||!boundsPoints.length)return
+ const fitted=lens?.visible?1-lensSpace():0
+ if((!tilt&&!fitted)||!boundsPoints.length)return
  panel.updateWorldMatrix(true,false);support.updateWorldMatrix(true,false)
  for(const [v,local,part] of movingBounds)v.copy(local).applyMatrix4(part.matrixWorld)
  projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
@@ -225,29 +358,34 @@ function frameBody(){
   y0=Math.min(y0,projected.y);y1=Math.max(y1,projected.y)
  }
  boundsPoints.forEach(include)
- let fit=1
- if(lens?.visible){
-  lensBounds.forEach(include)
-  const available=height-2*clamp(height*.11,78,112)
-  fit=Math.min(1,1.82*zoom/(x1-x0),1.9*zoom*available/(height*(y1-y0)))
-  camera.zoom*=fit
+ if(fitted){
+  const home=V(-15.25,-.45,-21.355),point=V()
+  const front=-lensDepth
+  for(const v of lensBounds){
+   point.copy(home).lerp(v,fitted)
+   point.z=Math.max(front,point.z)
+   include(point)
+  }
  }
- camera.setViewOffset(width,height,fit*width*(x0+x1)/4,-fit*height*(y0+y1)/4,width,height)
+ const centre=tilt?1:fitted
+ camera.setViewOffset(width,height,centre*width*(x0+x1)/4,-centre*height*(y0+y1)/4,width,height)
 }
 // The same physical model is rendered twice. Both projections use canvas
 // coordinates, including for ray casting and drags across the dividing line.
 function layoutViews(){
  const bar=clamp(height*.11,78,112)
- const margin=battery?.margin()||0
+ const margin=traySpace()
  // Preserve a larger rear LCD for touch input in the two-view layout.
- const topRatio=lens?.visible ? .72 : 1
- const topSpan=lens?.visible?(lensDepth+27)*topRatio:47.5
- const scale=Math.min((height-2*bar)/(topSpan+73.5),width*(.90-.13*margin)/125)
+ const topRatio=kitAvailable?.72:1
+ const topSpan=kitAvailable?(lensDepth+27)*topRatio:47.5
+ const scale=Math.min((height-2*bar)/(topSpan+73.5),width*.77/125)
  splitY=Math.round((height+(topSpan-73.5)*scale)/2)
  function place(view,centerY,top,scale){
   view.left=-width/(2*scale);view.right=-view.left
-  view.left-=width*.085*margin/scale;view.right-=width*.085*margin/scale
-  view.top=centerY/scale;view.bottom=view.top-height/scale
+  const pan=pans.get(view)
+  const offset=width*.085*margin+pan.x
+  view.left-=offset/scale;view.right-=offset/scale
+  view.top=(centerY+pan.y)/scale;view.bottom=view.top-height/scale
   view.position.set(0,top?200:0,top?0:200)
   view.up.set(0,top?0:1,top?-1:0)
   view.lookAt(0,0,0);view.updateProjectionMatrix();view.updateMatrixWorld()
@@ -255,12 +393,7 @@ function layoutViews(){
  place(topCamera,splitY-25*scale*topRatio,true,scale*topRatio)
  // Leave room below the rear view for a part aligned with the base.
  const reach=battery?.reach()||0
- const bottomScale=Math.min(scale,(height-bar-splitY)/128)
- const factor=1+reach*(bottomScale/scale-1)
- place(backCamera,splitY+38*scale*factor,false,scale)
- backCamera.left/=factor;backCamera.right/=factor
- backCamera.top/=factor;backCamera.bottom/=factor
- backCamera.updateProjectionMatrix()
+ place(backCamera,splitY+38*scale-height*.09*reach,false,scale)
 }
 function viewAt(y){
  return pose==='lcd'&&y<splitY?topCamera:camera
@@ -272,7 +405,9 @@ function renderScene(){
  renderer.render(scene,backCamera)
  renderer.setScissor(0,height-splitY,width,splitY)
  battery?.setTopView(true,topCamera,width,height)
+ if(lensSpace())lensTray.layout(topCamera,width,height,true,0)
  renderer.render(scene,topCamera)
+ if(lensSpace())lensTray.layout(backCamera,width,height,true,0)
  battery?.setTopView(false,backCamera,width,height)
  renderer.setScissorTest(false)
 }
@@ -288,7 +423,9 @@ function resize(){
  renderer.setSize(width,height,false)
  const freeH=height-Math.max(154,height*.215)
  // CSS pixels per millimetre depend only on viewport size and user zoom.
- orbitScale=Math.min(width/139,freeH/86)
+ // Reserve the extended kit envelope once. Neither the rings, release
+ // button, tray, flipped panel nor orbit angle changes the physical scale.
+ orbitScale=kitAvailable?Math.min(width/170,freeH/118):Math.min(width/139,freeH/86)
  orbitCamera.left=-width/(2*orbitScale);orbitCamera.right=-orbitCamera.left
  orbitCamera.top=height/(2*orbitScale);orbitCamera.bottom=-orbitCamera.top
  dirty=true
@@ -306,7 +443,10 @@ function changeView(mode,reset=false){
   const [a,b]=mode==='front'&&lensMounted?[PI-.56,.285]:presets[mode]
   ty=a+Math.round((yaw-a)/(PI*2))*PI*2;tp=b
  }
- if(reset)targetZoom=1
+ if(reset){
+  targetZoom=1
+  for(const pan of pans.values())pan.set(0,0)
+ }
  document.querySelectorAll('button[data-view]').forEach(el=>el.classList.toggle('active',el.dataset.view===mode))
  dirty=true;clearHover()
 }
@@ -318,19 +458,19 @@ function updateCamera(){
  shadow.hidden=pose==='lcd'
  if(shadow.hidden)return
  const cy=Math.cos(pitch)
- const margin=battery?.margin()||0
+ const margin=traySpace()
  const reach=(battery?.reach()||0)*(1-T.MathUtils.smoothstep(Math.abs(pitch),.4,1.15))
- const normal=zoom*Math.min(1,(width*(1-.195*margin))/(139*orbitScale))
- camera.zoom=T.MathUtils.lerp(normal,Math.min(normal,(height-140)/(orbitScale*132)),reach)
+ const pan=pans.get(camera)
+ camera.zoom=zoom
  camera.position.set(Math.sin(yaw)*cy,Math.sin(pitch),Math.cos(yaw)*cy).multiplyScalar(200)
  camera.lookAt(frameTarget);camera.updateMatrixWorld();frameBody()
- if(margin||reach){
+ if(margin||reach||pan.x||pan.y){
   const {offsetX=0,offsetY=0}=camera.view?.enabled?camera.view:{}
-  camera.setViewOffset(width,height,offsetX-width*.085*margin,offsetY+height*.17*reach,width,height)
+  camera.setViewOffset(width,height,offsetX-width*.085*margin-pan.x,offsetY+height*.17*reach-pan.y,width,height)
  }
- shadow.style.left=(50+margin*8.5)+'%'
+ shadow.style.left=(width*(.5+margin*.085)+pan.x)+'px'
  const sx=orbitScale*camera.zoom
- const ground=height*(.5-.17*reach)+sx*(27+15*cy)
+ const ground=pan.y+height*(.5-.17*reach)+sx*(27+15*cy)
  shadow.style.top=ground+'px';shadow.style.width=(sx*126)+'px'
  shadow.style.height=(sx*11)+'px';shadow.style.opacity=String(Math.max(.3,cy)*.95)
  $('#fit').textContent=Math.round(zoom*100)+'%'
@@ -384,6 +524,7 @@ function assemble(root){
    boundsPoints.push(v)
    if(part!==root)movingBounds.push([v,part.worldToLocal(v.clone()),part])
   }
+  if(o.material.name==='Indicator lens')bindRecordLights(o)
   if(o.name==='CINE_indicator'){
    o.material=o.material.clone()
    o.material.color.setHex(0xb70f18)
@@ -397,7 +538,9 @@ function assemble(root){
  battery=createBattery(root,sound,batteryContact,sdContact)
  if(!sdPresent)battery.restoreSD(false)
  if(!batteryPresent)battery.restoreRemoved()
- loaded=true;dirty=true;$('#loading').hidden=true
+ bodyReady=true
+ updateRecordLights()
+ reveal()
 }
 new GLTFLoader().load('/model.glb',g=>assemble(g.scene),e=>{
  if(e.total)$('#loading').style.setProperty('--progress',(100*e.loaded/e.total)+'%')
@@ -414,10 +557,13 @@ function tick(now){
   return a+(b-a)*(1-Math.exp(-k*delta))
  }
  yaw=ease(yaw,ty);pitch=ease(pitch,tp);zoom=ease(zoom,targetZoom)
+ if(loaded&&lensTray?.update(delta))dirty=true
  for(const [n,p] of pieces){
   const push=n==='SHUTTER'&&press?.armed?(press.over?1:.5):n==='POWER'?Number(!switchOn):n==='MODE_SWITCH'?Number(cine):(keyName(hold)===n||p.trigger>now?1:0)
   const dragging=press?.mode==='toggle'&&press.hit===n
-  p.amount=dragging?press.fraction:ease(p.amount,push,p.slide?26:42);p.angle=press?.mode==='dial'&&press.d===n?p.rot-press.residual:ease(p.angle,p.rot,32)
+  p.amount=dragging?press.fraction:ease(p.amount,push,p.slide?26:42)
+  if(n==='LENS_RELEASE'&&lensTray?.release)p.amount=Math.max(p.amount,lensTray.release)
+  p.angle=press?.mode==='dial'&&press.d===n?p.rot-press.residual:ease(p.angle,p.rot,32)
   const j=p.joint
   j.position.copy(p.point).addScaledVector(p.slide||p.normal,p.stroke*p.amount*(p.slide?1:-1))
   j.quaternion.setFromAxisAngle(p.normal,p.angle)
@@ -425,22 +571,25 @@ function tick(now){
  }
  if(loaded){
   // 1.05 mm of the steel pin stands proud of the mount in the STEP file.
+  if(lensControls.update(delta))dirty=true
   lockPin.position.z=-.00110*pieces.get('LENS_RELEASE').amount
   if(swing(delta,yaw,pitch,pose==='lcd'))dirty=true
   if(battery.update(delta))dirty=true
-  if(usb.update(delta,yaw,pitch,pose==='lcd'))dirty=true
+  if(usb.update(delta))dirty=true
   updateCardAccess()
  }
  powerDisplay.update(now,pose==='lcd')
- if(dirty||press){
+ if(loaded&&(dirty||press)){
   document.body.classList.toggle('large',zoom>1.18)
   if(pose==='lcd')layoutViews()
   if(!press?.d&&press?.mode!=='hinge')updateCamera()
   if(inspector.active)dirty=inspector.render(width,height)
   else{
    if(loaded){
-    battery.layout(camera,width,height,pose==='lcd')
-    inspector.layout(battery,camera,width,height,pose==='lcd')
+    usb.layout(camera,pose==='lcd'?topCamera:null)
+    battery.layout(camera,width,height,pose==='lcd',lensSpace())
+    lensTray?.layout(camera,width,height,pose==='lcd',battery.margin())
+    inspector.layout(parts,camera,width,height,pose==='lcd')
    }
    renderScene()
    dirty=false
@@ -449,7 +598,7 @@ function tick(now){
  requestAnimationFrame(tick)
 }
 let cine=false,deliveredCine=false
-const media=createMedia({drawIcon,toast,lcd,screenMat,dirty:()=>dirty=true,
+const media=createMedia({drawIcon,toast,lcd,screenMat,dirty:()=>dirty=true,updateRecordLights,
  writeCard:file=>power(true,null,file),
  reload:async()=>{await power(true);if(state==='starting'||state==='running')transmit('p')},
  view:()=>{if(pose!=='lcd')changeView('rear')},ready:()=>state==='running'&&!transition})
@@ -460,6 +609,33 @@ function restartBlock(){
 }
 const firmware=createFirmware({desktop,toast,blocked:restartBlock,switchTo:id=>power(true,id)})
 const fullPress=$('#fullPress')
+let halfContact=false,halfHeld=null,shutterQueue=Promise.resolve()
+function beginHalfPress(){
+ const contact=halfHeld={down:0}
+ powerDisplay.reveal()
+ shutterQueue=shutterQueue.then(async()=>{
+  try{
+   await post('shutter','1')
+   contact.down=performance.now()
+  }catch(e){toast(e.message)}
+ })
+}
+function releaseHalfPress(commit){
+ const contact=halfHeld
+ if(!contact)return
+ halfHeld=null
+ shutterQueue=shutterQueue.then(async()=>{
+  // Keep even a short tap long enough for a normal camera key scan.
+  const remaining=contact.down+115-performance.now()
+  if(remaining>0)await new Promise(resolve=>setTimeout(resolve,Math.ceil(remaining)))
+  try{
+   if(commit&&contact.down&&state==='running'&&!transition)await media.capture(false)
+  }finally{
+   // The down request might have reached the board despite a failed reply.
+   await post('shutter','0')
+  }
+ }).catch(e=>toast(e.message))
+}
 function fullTarget(e){
  const r=fullPress.getBoundingClientRect()
  return e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom
@@ -469,7 +645,9 @@ function startShutter(e){
  press.canCapture=state==='running'&&!transition
  if(press.canCapture){
   media.exit()
-  transmit('h')
+  press.physical=halfContact&&!cine&&!media.recording()
+  if(press.physical)beginHalfPress()
+  else transmit('h')
  }
  hold='SHUTTER';press.armed=true
  fullPress.hidden=false
@@ -484,7 +662,9 @@ function startShutter(e){
  }
  dirty=true
 }
-function endShutter(){
+function endShutter(commit=false){
+ releaseHalfPress(commit)
+ if(press?.mode==='shutter')press.armed=false
  fullPress.hidden=true
  fullPress.classList.remove('over')
 }
@@ -497,6 +677,7 @@ function mechanical(name,axis){
 // The empty bay and the parked battery share a part key. Only the
 // physical item at the left may initiate a return.
 function parkedHit(key){
+ if(key==='LENS')return lensTray?.detached
  const part=battery?.detached(key)
  return part&&ray.intersectObject(part.object,true).length?part:null
 }
@@ -504,12 +685,18 @@ function pointing(x,y){
  if(!loaded)return ''
  const view=viewAt(y)
  pointer.set(x/width*2-1,1-y/height*2,0)
+ if(lensTray?.parked()){
+  // After drawing the upper scissor the tray returns to the rear
+  // projection, even for items displayed in the upper half.
+  ray.setFromCamera(pointer,camera)
+  if(lensTray.hit(ray))return 'LENS'
+ }
  ray.setFromCamera(pointer,view)
  const compartment=view!==topCamera&&battery.hit(ray)
  if(compartment)return compartment
  const connector=usb.hit(ray)
  if(connector)return connector
- const lensPart=!transition&&lensControls.hit(ray)
+ const lensPart=!transition&&lensTray?.seated&&lensControls.hit(ray)
  if(lensPart)return lensPart
  // Hit volumes share the STEP pivots. Test camera-facing surfaces only.
  let best=null
@@ -574,17 +761,22 @@ function clearHover(){
  tip.style.opacity=0;canvas.style.cursor=pose==='lcd'?'default':'grab'
 }
 function ringLabel(){
- return t('变焦环 · 拖动或滚动')+' · '+lensControls.focal/10+' mm'
+ if(tip.dataset.ring==='FOCUS_RING'&&state!=='running')return t('请开机后使用对焦环')
+ if(tip.dataset.ring==='FOCUS_RING')return t('对焦环 · 拖动或滚动')
+ if(lensControls.retracted)return t('已收纳 · 点击展开至 18 mm')
+ if(lensControls.pending)return t('变焦环 · 拖动或滚动')
+ return t(lensControls.focal===180?'变焦环 · 拖动变焦，点击收纳':'变焦环 · 拖动或滚动')+' · '+lensControls.focal/10+' mm'
 }
-function ringHint(e){
- tip.dataset.ring='1'
- tip.textContent=ringLabel()
+function ringHint(e,key){
+ if(tip.dataset.ring!==key)tip.dataset.ring=key
+ const text=ringLabel()
+ if(tip.textContent!==text)tip.textContent=text
  canvas.style.cursor=press?'grabbing':'grab'
  placeHint(e)
 }
 function hint(e){
  const n=pointing(e.clientX,e.clientY)
- if(n==='ZOOM_RING')return ringHint(e)
+ if(n==='ZOOM_RING'||n==='FOCUS_RING')return ringHint(e,n)
  delete tip.dataset.ring
  if(n==='LENS_AF'){
   canvas.style.cursor='pointer'
@@ -597,7 +789,9 @@ function hint(e){
   return
  }
  canvas.style.cursor='pointer'
- tip.textContent=usbSockets[n]?
+ tip.textContent=n==='LENS'?t('镜头 · 点击查看，拖回卡口安装'):
+  n==='LENS_RELEASE'&&lensTray?.seated?t('镜头释放 · 点击拆下'):
+  usbSockets[n]?
   usbSockets[n].name+' · '+t(usbPorts&usbSockets[n].bit?'点击拔出数据线':'点击插入数据线'):
   t(labels[n])+(parkedHit(n)?' · '+t('点击查看，拖回安装'):'')
  placeHint(e)
@@ -627,13 +821,17 @@ async function post(path,body=''){
 const usbSockets={USB_10G:{name:'USB-C 10G',port:2,bit:1},USB_AUX:{name:'USB-C',port:1,bit:2}}
 let usbPorts=0,usbReader=false,usbRevision=0,usbQueue=Promise.resolve()
 const usbPending=new Set()
-function syncCables(){
- for(const [key,{bit}] of Object.entries(usbSockets))usb?.setConnected(key,!!(usbPorts&bit))
+// Use the power lever's ON/OFF recordings only for confirmed user actions.
+function cableContact(connected){sound(connected?'still':'cine')}
+function syncCables(actionKey){
+ for(const [key,{bit}] of Object.entries(usbSockets)){
+  usb?.setConnected(key,!!(usbPorts&bit),key===actionKey?cableContact:null)
+ }
 }
-function updateUSB(info){
+function updateUSB(info,actionKey){
  if(Number.isInteger(info.usbPorts)&&usbPorts!==info.usbPorts){
   usbPorts=info.usbPorts
-  syncCables()
+  syncCables(actionKey)
   clearHover()
  }
  if(typeof info.usbReader==='boolean')usbReader=info.usbReader
@@ -645,15 +843,11 @@ function toggleUSB(key){
  usbQueue=usbQueue.then(async()=>{
   try{
    const info=await (await post('usb',JSON.stringify({port,connected}))).json()
-   updateUSB(info)
+   updateUSB(info,key)
    if(!Number.isInteger(info.usbPorts)||!!(usbPorts&bit)!==connected)throw Error('USB 连接未同步，请重试')
    if(!connected||usbReader||transition)return
    if(key==='USB_AUX')return toast('读取 SD 卡请连接标有 10G 的接口')
    if(state==='running'){
-    if(!press&&pose==='free'&&!$('dialog[open]')){
-     setTilt(0)
-     changeView('rear',true)
-    }
     toast('在机背选择「储存装置 (SD卡)」即可查看目录',4200)
    }else toast('开机后在机背选择「储存装置 (SD卡)」',4200)
   }catch(e){toast(e.message,3600)}
@@ -764,7 +958,7 @@ async function syncContacts(){
  if(transition)return
  transition=true
  try{
-  await Promise.all([queue,panelQueue,sdQueue,usbQueue])
+  await Promise.all([queue,panelQueue,sdQueue,usbQueue,shutterQueue])
   while(contactQueue.length){
    const bits=contactQueue.shift()
    const result=await (await post('battery',bits)).json()
@@ -816,7 +1010,7 @@ async function power(force,id,sd){
  }
  if(!sd)reset()
  try{
-   await Promise.all([queue,panelQueue,sdQueue,usbQueue])
+   await Promise.all([queue,panelQueue,sdQueue,usbQueue,shutterQueue])
    const r=await post(path,sd||id)
    if(contactQueue.length)return
    if(sd)reset()
@@ -848,7 +1042,10 @@ function action(n,axis){
  if(usbSockets[n])return toggleUSB(n)
  mechanical(n,axis)
  if(n==='POWER'){sound(switchOn?'cine':'still');return power(false)}
- if(n==='LENS_RELEASE')return
+ if(n==='LENS_RELEASE'){
+  if(lensTray?.seated&&!transition)lensTray.mount(false)
+  return
+ }
  if(state==='stopped'||state==='setup'||state==='error'){
   if(n==='MODE_SWITCH'){
    cine=!cine
@@ -858,10 +1055,8 @@ function action(n,axis){
  }
  if(n==='PLAY'&&media.reviewing())media.exit()
  if(media.reviewing()&&media.navigate(n))return
- if(n==='REC'){
-  if(!media.recording()&&state==='running'&&!media.scanning())transmit('h')
-  return media.capture(true)
- }
+ // The dedicated REC button does not engage the half contact (manual p.66).
+ if(n==='REC')return media.capture(true)
  if(media.recording()){toast('请先结束录像');return}
  if(n==='MODE_SWITCH'){
   if(transmit(cine?'Y':'X')){
@@ -892,8 +1087,11 @@ async function poll(){
   const snapshot=r.headers.get('X-FP2-State')
   const info=snapshot?JSON.parse(snapshot):await r.json()
   if(ticket!==revision)return
-  updateLens(info.lens)
+  halfContact=info.halfContact===true
+  if(halfHeld&&(!halfContact||info.state!=='running'))endShutter()
+  updateLens(info)
   lensControls.sync(info,zoomRevision)
+  syncSpeaker(info)
   if(cableRevision===usbRevision&&!usbPending.size&&cardRevision===sdSync)updateUSB(info)
   if(cardRevision===sdSync&&!sdPending&&typeof info.sdPresent==='boolean'&&sdPresent!==info.sdPresent){
    sdPresent=info.sdPresent;battery?.restoreSD(sdPresent);dirty=true
@@ -907,6 +1105,10 @@ async function poll(){
    return
   }
   firmware.update(info.firmware,info.firmwareVersion)
+  if(recNotify!==(info.recNotify!==false)){
+   recNotify=info.recNotify!==false
+   updateRecordLights()
+  }
   media.update(info)
   media.scanner(info.scanner&&info.state==='running')
   if(info.warning&&info.warning!==shownWarning){shownWarning=info.warning;toast(info.warning,6000)}
@@ -926,7 +1128,10 @@ async function poll(){
   }
   misses=0
  }catch{
-  if(ticket===revision&&++misses===4){indicate('error');toast('本地连接已中断');resetScreen()}
+  if(ticket===revision&&++misses===4){
+   if(kitAvailable===null)updateLens({})
+   indicate('error');toast('本地连接已中断');resetScreen()
+  }
  }finally{
   clearTimeout(timeout)
   pollRequest=null
@@ -937,7 +1142,10 @@ async function poll(){
   }
  }
 }
-document.addEventListener('visibilitychange',poll)
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden)endShutter()
+ else poll()
+})
 const detent=PI/12
 function dialVector(e){
  pointer.set(e.clientX/width*2-1,1-e.clientY/height*2,0)
@@ -990,19 +1198,37 @@ function dial(which,sign){
 }
 function toggleLCD(){changeView(pose==='lcd'?priorView:'lcd')}
 canvas.addEventListener('pointerdown',e=>{
- if(e.button!==0||!e.isPrimary||press)return
+ if(!e.isPrimary||press)return
+ if(e.button===2){
+  e.preventDefault()
+  const pan=pans.get(viewAt(e.clientY))
+  press={id:e.pointerId,mode:'pan',x:e.clientX,y:e.clientY,ox:pan.x,oy:pan.y,pan}
+  canvas.setPointerCapture(e.pointerId)
+  clearHover()
+  canvas.style.cursor='move'
+  return
+ }
+ if(e.button!==0)return
  canvas.focus({preventScroll:true})
  const hit=pointing(e.clientX,e.clientY)
  const d=keyName(hit)?.startsWith('DIAL_')?keyName(hit):''
  press={hit,x:e.clientX,y:e.clientY,ox:ty,oy:tp,mode:'click',id:e.pointerId,d,view:viewAt(e.clientY)}
- if(hit==='ZOOM_RING'){
-  press.mode='zoom'
-  press.turn=lensControls.start(press.view,width,height)
+ if(hit==='LENS'){
+  unlock()
+  press.mode='lens'
   canvas.setPointerCapture(e.pointerId)
-  ringHint(e)
+  clearHover()
+  return
+ }
+ if(hit==='ZOOM_RING'||hit==='FOCUS_RING'){
+  press.mode='zoom'
+  press.turn=lensControls.start(press.view,width,height,hit)
+  canvas.setPointerCapture(e.pointerId)
+  ringHint(e,hit)
   return
  }
  if(hit==='LENS_AF'){
+  unlock()
   canvas.setPointerCapture(e.pointerId)
   clearHover()
   return
@@ -1070,6 +1296,11 @@ canvas.addEventListener('pointerdown',e=>{
 canvas.addEventListener('pointermove',e=>{
  if(!press){hint(e);return}
  if(e.pointerId!==press.id)return
+ if(press.mode==='pan'){
+  press.pan.set(press.ox+e.clientX-press.x,press.oy+e.clientY-press.y)
+  dirty=true
+  return
+ }
  if(press.mode==='touch'){
   const xy=panelPoint(e)
   if(!xy)return lift()
@@ -1082,12 +1313,19 @@ canvas.addEventListener('pointermove',e=>{
   return
  }
  const dx=e.clientX-press.x,dy=e.clientY-press.y
+ if(press.mode==='lens'){
+  if(Math.hypot(dx,dy)>4||press.moved){
+   press.moved=true
+   moveLens(e)
+  }
+  return
+ }
  if(press.mode==='zoom'){
   if(Math.hypot(dx,dy)>2||press.moved){
    press.moved=true
    press.turn(dx,dy)
   }
-  ringHint(e)
+  ringHint(e,press.hit)
   return
  }
  if(press.mode==='battery'){
@@ -1104,6 +1342,9 @@ canvas.addEventListener('pointermove',e=>{
   return
  }
  if(press.mode==='shutter'){
+  if(e.clientX<0||e.clientY<0||e.clientX>=width||e.clientY>=height){
+   endShutter();hold='';dirty=true;return
+  }
   if(press.armed){
    press.over=fullTarget(e)
    fullPress.classList.toggle('over',press.over)
@@ -1141,6 +1382,13 @@ canvas.addEventListener('pointermove',e=>{
   tp=clamp(press.oy+dy*4.2/Math.min(width,height),-PI/2+.002,PI/2-.002)
  }
 })
+function moveLens(e){
+ const {clientX:x,clientY:y}=e
+ pointer.set(x/width*2-1,1-y/height*2,0)
+ ray.setFromCamera(pointer,viewAt(y))
+ canvas.style.cursor=lensTray.move(x,y,ray.ray)?'grabbing':'move'
+ dirty=true
+}
 function movePart(p,e){
  const {clientX:x,clientY:y}=e
  const view=viewAt(y)
@@ -1151,14 +1399,31 @@ function movePart(p,e){
 }
 function release(e){
  if(!press||press.id!==e.pointerId)return
+ if(press.mode==='pan'){
+  if(e.type==='pointerup')press.pan.set(press.ox+e.clientX-press.x,press.oy+e.clientY-press.y)
+  press=null
+  if(canvas.hasPointerCapture(e.pointerId))canvas.releasePointerCapture(e.pointerId)
+  clearHover();dirty=true
+  return
+ }
  lift()
  const p=press
  if(p.mode==='zoom'&&e.type==='pointerup'&&p.moved)p.turn(e.clientX-p.x,e.clientY-p.y)
+ if(p.mode==='zoom'&&p.hit==='ZOOM_RING')lensControls.finish()
  if(p.mode==='dial'&&e.type==='pointerup')dragDial(e)
  const commit=p.armed&&e.type==='pointerup'&&!fullPress.hidden&&fullTarget(e)
- endShutter()
+ endShutter(commit)
  press=null;hold=''
  if(canvas.hasPointerCapture(e.pointerId))canvas.releasePointerCapture(e.pointerId)
+ if(p.mode==='lens'){
+  if(p.moved){
+   if(e.type==='pointerup')moveLens(e)
+   lensTray.finish(e.type==='pointerup')
+  }else if(e.type==='pointerup')inspector.open('LENS')
+  dirty=true;clearHover();return
+ }
+ if(p.mode==='zoom'&&!p.moved&&e.type==='pointerup'&&p.hit==='ZOOM_RING'&&
+    (lensControls.retracted||lensControls.focal===180))lensControls.retract(!lensControls.retracted)
  if(p.mode==='battery'){
   if(p.part){
    const commit=e.type==='pointerup'
@@ -1174,7 +1439,7 @@ function release(e){
  }
  if(commit){
   mechanical('SHUTTER')
-  if(p.canCapture&&state==='running'&&!transition)media.capture(cine||media.recording())
+  if(!p.physical&&p.canCapture&&state==='running'&&!transition)media.capture(cine||media.recording())
  }
  const switched=p.mode==='toggle'&&Number(p.fraction>=.5)!==p.start
  p.releaseSound?.(commit)
@@ -1190,8 +1455,12 @@ function release(e){
  clearHover()
 }
 for(const ev of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(ev,release)
-canvas.addEventListener('pointerleave',clearHover)
+canvas.addEventListener('pointerleave',()=>{
+ if(press?.mode==='shutter'){endShutter();hold='';dirty=true}
+ clearHover()
+})
 canvas.addEventListener('dblclick',e=>{
+ if(e.button!==0)return
  const hit=pointing(e.clientX,e.clientY)
  if(hit==='LCD'&&panelPoint(e))return
  if(hit==='LCD')toggleLCD()
@@ -1203,9 +1472,9 @@ canvas.addEventListener('wheel',e=>{
  if(press)return
  const n=keyName(pointing(e.clientX,e.clientY))
  const d=Math.abs(e.deltaY)>Math.abs(e.deltaX)?e.deltaY:e.deltaX
- if(n==='ZOOM_RING'&&!e.ctrlKey){
-  lensControls.wheel(d)
-  return ringHint(e)
+ if((n==='ZOOM_RING'||n==='FOCUS_RING')&&!e.ctrlKey){
+  lensControls.wheel(d,n)
+  return ringHint(e,n)
  }
  if(parkedHit(n)){
   if(d<0)inspector.open(n)
@@ -1239,6 +1508,8 @@ $('#fit').onclick=()=>changeView(pose==='free'?'rear':pose,true)
 document.querySelectorAll('button[data-view]').forEach(el=>el.onclick=()=>el.dataset.view==='lcd'?toggleLCD():changeView(el.dataset.view))
 new ResizeObserver(resize).observe(canvas)
 window.addEventListener('blur',()=>{
+ if(press?.mode==='zoom'&&press.hit==='ZOOM_RING')lensControls.finish()
+ if(press?.mode==='lens')lensTray.finish(false)
  if(press?.mode==='battery'){
   if(press.part)battery.finishDrag(false)
   battery.releaseCard(false);battery.release(false)

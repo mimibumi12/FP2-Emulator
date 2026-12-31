@@ -80,6 +80,23 @@ async function test(browser){
  const press=async xy=>{await mouse.move(...xy);await mouse.down()}
  const wait=async(ms=200)=>page.waitForTimeout(ms)
  await view(0,1.569)
+ // Pan over the shutter without pressing it. The projected control and
+ // its pick ray must move together, with no rotation or change of scale.
+ const [sx,sy]=await point('SHUTTER')
+ const before=posts.length
+ await mouse.move(sx,sy)
+ await mouse.down({button:'right'})
+ await mouse.move(sx+81,sy-42,{steps:4})
+ await mouse.up({button:'right'})
+ await wait()
+ const [px,py]=await point('SHUTTER')
+ assert(Math.hypot(px-sx-81,py-sy+42)<1,JSON.stringify({sx,sy,px,py}))
+ assert.equal(posts.length,before)
+ assert.equal(await get('pos','SHUTTER'),0)
+ await page.click('#fit')
+ await view(0,1.569)
+ const [rx,ry]=await point('SHUTTER')
+ assert(Math.hypot(rx-sx,ry-sy)<.1)
  await mouse.click(...await point('MODE_SWITCH'))
  await wait(300)
  assert((await get('pos','MODE_SWITCH'))>.97,'mode switch must latch with power off')

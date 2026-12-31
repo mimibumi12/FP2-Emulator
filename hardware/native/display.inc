@@ -16,6 +16,9 @@ static bool live_panel;
 static uint8_t scene[1024*682*4];
 static bool scene_loaded, scene_visible, scene_changed;
 static uint8_t optical_input[sizeof(scene)];
+// Preserve the projected plate before the preview blur. Focus sensors
+// integrate at their own cadence, not the 25 Hz display refresh.
+static uint8_t focus_plate[sizeof(scene)];
 #include "phase.inc"
 static unsigned scene_step, scene_top, scene_end, scene_dx;
 static uint8_t scaled_scene[sizeof(scene)];
@@ -168,7 +171,7 @@ static unsigned scene_geometry(const uint8_t *attr, bool cine)
 static void optical_project(unsigned focal)
 {
     if (focal==180) {
-        memcpy(scene,optical_input,sizeof(scene));
+        memcpy(focus_plate,optical_input,sizeof(scene));
         return;
     }
     unsigned X[1024];
@@ -179,7 +182,7 @@ static void optical_project(unsigned focal)
         unsigned Y=681*128+(2*y-681)*180*128/(int)focal;
         const uint8_t *a=optical_input+(Y>>8)*4096;
         const uint8_t *b=a+4096;
-        uint8_t *dst=scene+y*4096;
+        uint8_t *dst=focus_plate+y*4096;
         for (int x=0;x<1024;x++) {
             unsigned left=(X[x]>>8)*4;
             for (int c=0;c<4;c++)
@@ -193,24 +196,41 @@ static void optical_project(unsigned focal)
 static void optical_soften(int radius)
 {
     static uint8_t tmp[sizeof(scene)];
+    static uint16_t sums[4096], prefix[4*(1024+2*16+1)];
+    assert(radius>=0 && radius<=16);  // lm.blur limit in lens.inc
     unsigned span=2*radius+1;
-    for (int axis=0;axis<2;axis++) {
-        int length=axis?682:1024, lines=axis?1024:682;
-        int pitch=axis?4:4096, step=axis?4096:4;
-        for (int row=0;row<lines;row++) {
-            uint8_t *src=(axis?tmp:scene)+pitch*row;
-            uint8_t *dst=(axis?scene:tmp)+pitch*row;
-            unsigned sums[3]={0};
-            for (int k=-radius;k<=radius;k++)
-                for (int c=0;c<3;c++) sums[c]+=src[MAX(0,k)*step+c];
-            for (int i=0;i<length;i++) {
-                int enter=MIN(length-1,i+radius+1)*step;
-                int leave=MAX(0,i-radius)*step;
-                for (int c=0;c<3;c++) {
-                    dst[i*step+c]=(sums[c]+radius)/span;
-                    sums[c]+=src[enter+c]-src[leave+c];
-                }
-                dst[i*step+3]=src[i*step+3];
+    // Exact integer division for both passes. Rounding the reciprocal up
+    // adds less than (255*33+16)/2^19 < 1/33, below a quotient step.
+    unsigned inv=((1u<<19)+span-1)/span;
+    for (int y=0;y<682;y++) {
+        const uint8_t *src=scene+y*4096;
+        uint16_t acc[4]={0};
+        // Replicate the endpoints. Prefixes wrap modulo 65536, but the
+        // difference across at most 33 pixels always fits in 16 bits.
+        for (int x=0;x<1024+2*radius;x++) {
+            int pixel=MIN(1023,MAX(0,x-radius))*4;
+            for (int c=0;c<4;c++)
+                prefix[x*4+4+c]=(acc[c]+=src[pixel+c]);
+        }
+        uint8_t *dst=tmp+y*4096;
+        for (int i=0;i<4096;i++) {
+            uint16_t n=prefix[i+span*4]-prefix[i];
+            dst[i]=((n+radius)*inv)>>19;
+        }
+    }
+    // Slide all columns together in row order. Leave scene alpha intact.
+    memset(sums,0,sizeof(sums));
+    for (int k=-radius;k<=radius;k++)
+        for (int i=0;i<4096;i++) sums[i]+=tmp[MAX(0,k)*4096+i];
+    for (int y=0;y<682;y++) {
+        uint8_t *dst=scene+y*4096;
+        const uint8_t *enter=tmp+MIN(681,y+radius+1)*4096;
+        const uint8_t *leave=tmp+MAX(0,y-radius)*4096;
+        for (int x=0;x<4096;x+=4) {
+            for (int i=x;i<x+3;i++) {
+                unsigned n=sums[i];
+                sums[i]=n+enter[i]-leave[i];
+                dst[i]=((n+radius)*inv)>>19;
             }
         }
     }
@@ -226,8 +246,10 @@ static void scene_poll(void)
     // Measured 1.01 input handlers for live view, COLOR, QS, MODE and touch focus.
     // Playback, menus, scanner and unknown pages get no picture underneath.
     uint64_t ui=ldq_le_p(ram+0x174f5168);
-    bool live=ui==0x4d355e400ULL;
-    bool preview=live || ui==0x4d3484dc0ULL || ui==0x4d347da10ULL ||
+    // A ring turn enters MF review (+57f280) and returns to the
+    // focus-area live handler (+574cb0). Both retain the sensor plane.
+    bool live=ui==0x4d355e400ULL || ui==0x4d3574cb0ULL;
+    bool preview=live || ui==0x4d357f280ULL || ui==0x4d3484dc0ULL || ui==0x4d347da10ULL ||
                  ui==0x4d35515d0ULL || ui==0x4d349f940ULL;
     // During PLAY -> live the SG stops briefly twice while the panel
     // keeps scanning. Retain its last input until the next sensor frame.
@@ -278,13 +300,96 @@ static void scene_poll(void)
     }
     if (changed || projected!=focal || blur!=lm.blur) {
         blur=lm.blur;
-        projected=focal;
         if (scene_loaded) {
-            optical_project(focal);
+            if (changed || projected!=focal) {
+                optical_project(focal);
+                memset(texture_ready,0,sizeof(texture_ready));
+            }
+            projected=focal;
+            memcpy(scene,focus_plate,sizeof(scene));
             if (blur) optical_soften(blur);
             if (step) scale_scene();
         }
         scene_changed=true;
+    }
+}
+
+// Output 1 has two hardware outline generators in addition to OSD6/7.
+// 1002 +0x947d0 uploads 64 AF origins with a common size, stroke and
+// colour. +0x94450 uploads 32 individually styled face frames. The
+// firmware also uses the latter for the inner stroke of AF indications.
+typedef struct {
+    uint32_t origin, size, stroke, colour;
+} PanelOutline;
+static PanelOutline panel_outlines[64+32];
+static unsigned outline_count;
+static uint32_t outline_origin;
+
+static void sample_outlines(void)
+{
+    PanelOutline active[ARRAY_SIZE(panel_outlines)];
+    unsigned count=0;
+    uint64_t af=disp[0x5b20/4] | ((uint64_t)disp[0x5b24/4]<<32);
+    for (unsigned i=0;i<64;i++) {
+        if (!(af&(UINT64_C(1)<<i))) continue;
+        active[count++]=(PanelOutline){disp[0x5a00/4+i],disp[0x5b00/4],
+                                       disp[0x5b04/4],disp[0x5b08/4]};
+    }
+    uint32_t faces=disp[0x5b10/4];
+    unsigned top=disp[0x5b14/4]&31; // FFDISPEN.MSFF
+    for (unsigned slot=0;slot<=32;slot++) {
+        if (slot==top) continue;
+        unsigned i=slot==32?top:slot;
+        if (!(faces&(1u<<i))) continue;
+        active[count++]=(PanelOutline){disp[0x5800/4+i],disp[0x5880/4+i],
+                                       disp[0x5900/4+i],disp[0x5980/4+i]};
+    }
+    // +0x28c4d0 and +0x28c910 add the panel's 28-pixel horizontal
+    // offset. Undo the programmed OSD origin when cropping to 1024x682.
+    uint32_t origin=disp[0x6208/4];
+    size_t bytes=count*sizeof(*active);
+    // The guest alternates banks even when their contents are identical.
+    // A change of geometry or enable alone must refresh the LCD, without
+    // pretending that a new OSD was submitted to the key scanner.
+    if (count==outline_count && (!count || (origin==outline_origin &&
+        memcmp(active,panel_outlines,bytes)==0))) return;
+    memcpy(panel_outlines,active,bytes);
+    if (unlikely(af_trace!=NULL)) {
+        af_trace_green=0;
+        for (unsigned i=0;i<count;i++)
+            if (active[i].colour==0x66dd66 && active[i].size && active[i].stroke)
+                af_trace_green++;
+        af_log("scan %u %u",af_trace_green,count);
+    }
+    outline_count=count;
+    outline_origin=origin;
+    scene_changed=true;
+}
+
+static void scan_outlines(uint8_t *pixels)
+{
+    for (unsigned i=0;i<outline_count;i++) {
+        const PanelOutline *p=&panel_outlines[i];
+        int x=(int)(p->origin&0xffff)-(int)(outline_origin&0xffff);
+        int y=(int)((p->origin>>16)&0x3fff)-(int)((outline_origin>>16)&0x3fff);
+        int w=p->size&0xffff,h=(p->size>>16)&0x3fff;
+        int dx=p->stroke&63,dy=(p->stroke>>16)&63;
+        if (!w || !h || (!dx && !dy)) continue;
+        int left=MAX(x,0),right=MIN(x+w,1024);
+        // The frame generator stores R in the low byte. On AF-S failure
+        // 1002 writes 0x006666ff and blinks the enable mask (FP2_SC p.93).
+        // Our LCD is BGRA, unlike these packed RGB register fields.
+        uint32_t pixel=0xff000000u | ((p->colour&0xff)<<16) |
+                       (p->colour&0xff00) | ((p->colour>>16)&0xff);
+        for (int row=MAX(y,0);row<MIN(y+h,682);row++) {
+            uint8_t *line=pixels+row*4096;
+            bool full=row<y+dy || row>=y+h-dy;
+            int edge=full?right:MIN(x+dx,right);
+            for (int col=left;col<edge;col++) stl_le_p(line+col*4,pixel);
+            if (!full) {
+                for (int col=MAX(x+w-dx,left);col<right;col++) stl_le_p(line+col*4,pixel);
+            }
+        }
     }
 }
 
@@ -295,6 +400,17 @@ static void panel_present(void)
     const uint8_t *input=scene_step?scaled_scene:scene;
     bool review=playing && playback_loaded;
     for(unsigned i=0;i<1024*682;i++) {
+        // Most of the live LCD has two transparent OSD planes. Copy
+        // four pixels at once, preserving the opaque panel alpha. The
+        // active vertical limits are whole rows (multiples of 1024).
+        if (!(i&3) && picture && i>=scene_top*1024 && i<scene_end*1024 &&
+            !((ldq_le_p(previous[0]+i*2)|ldq_le_p(previous[1]+i*2))&0x000f000f000f000fULL)) {
+            const uint64_t opaque=0xff000000ff000000ULL;
+            stq_le_p(pixels+i*4,ldq_le_p(input+i*4)|opaque);
+            stq_le_p(pixels+i*4+8,ldq_le_p(input+i*4+8)|opaque);
+            i+=3;
+            continue;
+        }
         uint16_t fg=lduw_le_p(previous[0]+i*2),bg=lduw_le_p(previous[1]+i*2);
         unsigned a=fg&15,b=bg&15;
         bool show=picture && i>=scene_top*1024 && i<scene_end*1024;
@@ -305,6 +421,7 @@ static void panel_present(void)
         }
         pixels[4*i+3]=255;
     }
+    scan_outlines(pixels);
     // Studio begins polling after the first real scanout. The legacy
     // diagnostic input schedule is independent of the visual front end.
     if (ack_fd>=0 && !studio_ready) {
@@ -322,8 +439,13 @@ static void panel_present(void)
     FILE *file=fopen("panel.tmp","wb");
     if (!file) return;
     bool ok=fwrite(pixels,1,sizeof(pixels),file)==sizeof(pixels);
-    if (!fclose(file) && ok && !rename("panel.tmp","panel.bgra"))
+    if (!fclose(file) && ok && !rename("panel.tmp","panel.bgra")) {
         panel_dirty=scene_changed=false;
+        if (unlikely(af_trace!=NULL)) {
+            af_log("lcd %u",af_trace_green);
+            fflush(af_trace);
+        }
+    }
 }
 static const unsigned panel_control[]={0x4100,0x5200,0x6100,0x7100};
 static void capture_plane(uint64_t physical, uint32_t pitch, uint32_t height);
@@ -342,6 +464,7 @@ static void scan_planes(void)
     }
     if (live_panel) {
         scene_poll();
+        sample_outlines();
         if (panel_dirty || (studio_ready && scene_changed)) panel_present();
     }
 }
@@ -484,6 +607,7 @@ static void display_write(void *opaque,hwaddr a,uint64_t val,unsigned size){
         }
     }
     disp[a/4]=val;
+    if (unlikely(af_trace!=NULL)) af_trace_disp(a,disp);
     if (panel_refresh) {
         if (a==0x5210 && !(val&0x10000)) qemu_irq_lower(panel_line);
         if (a==0x5200 && (val&1) && !timer_pending(panel_scan))

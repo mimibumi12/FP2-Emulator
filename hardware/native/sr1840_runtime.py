@@ -5,8 +5,11 @@ including its original startup tables, task scheduler, communication task,
 interrupt handlers and external-flash DMA code. No firmware patches or
 intercepts of subroutine calls. Events are advanced at RTOS idle boundaries.
 """
+from collections import deque
+import ctypes as ct
 from struct import pack, unpack, unpack_from
 import unicorn as uc
+from unicorn.unicorn_py3.unicorn import uclib
 from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
                                UC_ARM_REG_R3, UC_ARM_REG_R12, UC_ARM_REG_LR,
                                UC_ARM_REG_PC, UC_ARM_REG_XPSR, UC_ARM_REG_SP,
@@ -19,6 +22,33 @@ _FRAME = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
 _IDLE = 0x5861c
 _SPI = 0x4039a100
 _RW = uc.UC_PROT_READ | uc.UC_PROT_WRITE
+
+
+class _ExceptionFrame:
+    """Reuse Unicorn 2.1 native register batches across exception boundaries.
+
+    reg_read_batch/reg_write_batch rebuild ctypes lists for each register
+    on each call. The V020 core always stacks the same eight 32-bit values.
+    Allocate the binding's full scalar width even for these narrower values.
+    """
+    _saved = (ct.c_int * 9)(UC_ARM_REG_SP, *_FRAME)
+    _entry = (ct.c_int * 3)(UC_ARM_REG_SP, UC_ARM_REG_IPSR, UC_ARM_REG_LR)
+
+    def __init__(self):
+        self.regs = (ct.c_uint64 * 9)()
+        self.ptrs = (ct.c_void_p * 9)(*(ct.addressof(self.regs) + ct.sizeof(ct.c_uint64)*i
+                                      for i in range(9)))
+
+    def read(self, vm):
+        error = uclib.uc_reg_read_batch(vm._uch, self._saved, self.ptrs, 9)
+        if error:
+            raise uc.UcError(error)
+        return self.regs
+
+    def write(self, vm, ids):
+        error = uclib.uc_reg_write_batch(vm._uch, ids, self.ptrs, len(ids))
+        if error:
+            raise uc.UcError(error)
 
 
 def _reference(image, index):
@@ -53,8 +83,11 @@ def virtual_flash(path=None):
         data[start:start+size] = bytes(size)
     # 0x30e94 reads dimension counts from a calibration field omitted in V020.
     data[0x1057:0x1060] = pack('>BBBHI', 1, 1, 1, 180, 0x7fffffff)
-    # Model a 12-bit zoom sensor with headroom at both ends.
-    data[0x131e:0x1322] = pack('>HH', 256, 3840)
+    # 0x4c916/0x4c950 read the retraction selector and threshold.
+    # 0x4c8cc enables this ADC comparison when the selector equals 0xff.
+    # Assign the lower half of the virtual wide-end margin to stowage.
+    data[0x131c:0x1322] = pack('>HHH', 0xff, 256, 3840)
+    data[0x13d4:0x13d6] = pack('>H', 128)
     # The missing 923-byte table contains 20 zoom knots, 10 focus positions
     # and two travel directions. 0x307cc supplies the 20 ROM indices,
     # 0x504bc uses the 17-entry rows. Seven extra columns are guard values
@@ -96,8 +129,13 @@ class LensMCU:
         self.boot_reads = []
         self.dma_reads = 0
         self.pending = False
+        self._frame = _ExceptionFrame()
+        self._drives = None
+        self._encoder = deque(maxlen=9)  # eight drive ticks plus their start
         self.initialized = False
         self.zoom = 0
+        self._stowed = False
+        self._ring_elapsed = 0
         self._phase = 0
         self._image = image
         self._counters = {}
@@ -112,7 +150,7 @@ class LensMCU:
                 vm.mem_map(0x40010000 + (high << 20) + bank, 4096, _RW)
         vm.hook_add(uc.UC_HOOK_MEM_UNMAPPED, self._peripheral)
         vm.hook_add(uc.UC_HOOK_INTR, self._return)
-        for pc, callback in ((0x5d8f6, self._sp), (0x5d940, self._pend),
+        for pc, callback in ((0x5d8fa, self._sp), (0x5d940, self._pend),
                              (_IDLE, self._idle)):
             vm.hook_add(uc.UC_HOOK_CODE, callback, begin=pc, end=pc)
         for addr in (0x40000110, 0x40002130):
@@ -122,6 +160,7 @@ class LensMCU:
         for addr in (0x401140a0, 0x40114120, 0x401141a0, 0x40114220):
             vm.hook_add(uc.UC_HOOK_MEM_READ, self._counter, begin=addr, end=addr)
         vm.mem_map(0x43800000, 4096, _RW)
+        vm.mem_map(0x43804000, 4096, _RW)
         self.set_switch(1)
         hook = vm.hook_add(uc.UC_HOOK_MEM_READ | uc.UC_HOOK_MEM_WRITE, self._spi,
                            begin=0x4039a000, end=0x4039a200)
@@ -132,6 +171,7 @@ class LensMCU:
         if not isinstance(supply_adc, int) or not 0 <= supply_adc < 4096:
             raise ValueError('Expected a 12-bit ADC sample')
         vm.mem_write(0x4005004c, pack('<I', supply_adc))
+        self.set_zoom(0)
         if len(self.boot_reads) != 242 or self.tx or self.rx:
             raise RuntimeError('Incomplete V020 serial initialization')
 
@@ -153,13 +193,51 @@ class LensMCU:
         if not isinstance(index, int) or not 0 <= index <= 236:
             raise ValueError('Expected zoom index 0..236')
         self.zoom = index
-        if self.initialized:
+        if self._stowed:
+            sample = 0
+        elif not self.initialized:
+            sample = 256
+        else:
             # Read the endpoints computed by 0x54984 from the virtual
             # calibration. 0x4a3de adjusts the top by a signed ROM offset.
             low, high = unpack('<hh', self.vm.mem_read(0x2000f66c, 4))
             high += unpack('<h', self.vm.mem_read(0x5cb36, 2))[0]
             sample = round(low + (high - low)*(index+0.5)/237)
-            self.vm.mem_write(0x40050034, pack('<I', sample))
+        self.vm.mem_write(0x40050034, pack('<I', sample))
+
+    def set_retracted(self, retracted):
+        """Move the virtual zoom sensor to/from its stowed detent."""
+        if retracted not in (True, False):
+            raise ValueError('Expected a binary retraction setting')
+        self._stowed = bool(retracted)
+        self.set_zoom(self.zoom)
+
+    @property
+    def retracted(self):
+        """Return the application result, which changes after sampling ADC0."""
+        return bool(self.status[0] & 0x80)
+
+    def turn_focus(self, delta):
+        """Supply signed encoder edges. V020 decides whether to move the lens.
+
+        With the tested FP2 ring mode 1, positive edges focus nearer. The
+        camera can select a different direction, or disable the ring.
+        """
+        if type(delta) is not int or not 1 <= abs(delta) <= 127:
+            raise ValueError('Expected 1..127 signed focus ring edges')
+        vm = self.vm
+        # 0x25e56 and 0x261e4 read the low 16 bits modulo one counter
+        # revolution. GPIO A/B follow a quadrature (Gray code) sequence.
+        count = (unpack('<I', vm.mem_read(0x4006101c, 4))[0] + delta) & 0xffff
+        phase = (0, 1, 3, 2)[count & 3]
+        vm.mem_write(0x43804018, pack('<II', phase & 1, phase >> 1))
+        # 0x264d8 averages four 24-bit captures and 0x264f0 converts
+        # the quarter-period using 6.25 MHz. Assume uniformly spaced
+        # edges since the last sample. Ignore idle time beyond saturation.
+        interval = min(0xffffff, max(1, self._ring_elapsed) * 25 // abs(delta))
+        vm.mem_write(0x40061040, pack('<4I', *([interval]*4)))
+        vm.mem_write(0x4006101c, pack('<I', count))
+        self._ring_elapsed = 0
 
     @property
     def status(self):
@@ -171,19 +249,61 @@ class LensMCU:
         return _reference(self._image, self.zoom)
 
     @property
+    def optical_reference(self):
+        """Interpolated far-point code published by the running lens.
+
+        0x50d64 builds the active focus curve in RAM, 0x50d86 selects
+        this curve and 0x50dc0 reads its first distance knot. Use the
+        nominal ROM value only before that table has been initialized.
+        """
+        first = unpack('<h', self.vm.mem_read(0x2000ee26, 2))[0]
+        if not self.initialized or first == 0:
+            return self.focus_reference
+        return first + 0x8000
+
+    @property
+    def plane_reference(self):
+        """Model the image plane at 500 mm, independent of motor feedback.
+
+        On the virtual calibration axis 500 mm lies 1/5 of the way
+        between 525 mm and 420 mm in reciprocal distance. Use the
+        running V020 zoom curve. This feeds optics only, never a move.
+        """
+        a, b = unpack('<hh', self.vm.mem_read(0x2000ee26+4*2, 4))
+        if not self.initialized or not a:
+            a, b = unpack_from('<hh', self._image, 0x2104c+34*self.zoom+14)
+        return 0x8000 + a + round((b-a)/5)
+
+    @property
     def focus_position(self):
         """Current focus feedback converted to the unsigned lens code."""
         return unpack('<H', self.vm.mem_read(0x40114114, 2))[0]
 
     @property
     def focus_samples(self):
-        """Six big-endian focus samples for the modeled advanced LC link.
-
-        0x1e2ac..0x1e2fa transfers six words before register 204. The
-        slot timing is modeled; no physical bus capture is available.
-        """
+        """Raw six-sample hardware history in chronological order."""
         values = unpack('<6I', self.vm.mem_read(0x40114134, 24))
         return pack('>6H', *(word & 0xffff for word in values))
+
+    def frame_samples(self, cycles):
+        """Model the six position words shipped by V020 0x1e2ac..0x1e2fa.
+
+        FP2 1002 0x1818ec copies frames newest first, in wire order.
+        Its fallback at 0x17f7cc interpolates from the latest position
+        toward the previous frame without duplicating that endpoint.
+        Sample the actual drive path, retaining changes of speed/direction.
+        """
+        if not 1 <= cycles <= 8 or len(self._encoder) <= cycles:
+            raise ValueError('Incomplete V020 frame history')
+        values = []
+        for slot in range(6):
+            step, fraction = divmod(slot*cycles, 6)
+            recent = self._encoder[step]
+            older = self._encoder[step+1]
+            # Match the AArch64 signed division (round towards zero).
+            part = abs(recent-older)*fraction // 6
+            values.append(recent-part if recent >= older else recent+part)
+        return pack('>6H', *values)
 
     @property
     def slots_per_frame(self):
@@ -203,6 +323,7 @@ class LensMCU:
         # The driver's time unit is 52 (0x276d4). Use the configured
         # 0x40114308 period for one virtual drive clock.
         period = unpack('<I', vm.mem_read(0x40114308, 4))[0]
+        self._ring_elapsed = min(0xffffff, self._ring_elapsed + 52*period)
         for addr in range(0x40114014, 0x40114039, 4):
             remaining = unpack('<I', vm.mem_read(addr, 4))[0]
             if remaining:
@@ -225,6 +346,16 @@ class LensMCU:
                 # subtracting 0x8000. 0x40114420 holds the focus origin.
                 focus = position
                 position += unpack('<i', vm.mem_read(control+0x20, 4))[0]
+                # 0x5168c precompensates moves for mechanical play. The
+                # driver takes up slack on reversal before moving the glass.
+                # The signed offset is read by 0x45334; 0x45358 selects
+                # which direction bears against the reference flank.
+                width = unpack('<H', vm.mem_read(control+0x28, 2))[0]
+                side = unpack('<H', vm.mem_read(control+0x18, 2))[0] & 0x400
+                low = position if side else position-width
+                optical = min(low+width, max(low, self.focus_position))
+                vm.mem_write(feedback+0x30, pack('<i', position-optical))
+                position = optical
             if i == 2:
                 # The iris moves to its stop with bit 5 asserted. Model
                 # that falling edge as the encoder's new zero reference.
@@ -244,19 +375,33 @@ class LensMCU:
         if (current, history) != (0x40114114, 0x40114134):
             raise RuntimeError('Unexpected V020 focus sampling layout')
         previous = bytes(vm.mem_read(history+4, 20))
-        vm.mem_write(history, previous + bytes(vm.mem_read(current, 4)))
+        sample = bytes(vm.mem_read(current, 4))
+        vm.mem_write(history, previous + sample)
+        self._encoder.appendleft(unpack_from('<H', sample)[0])
         # Virtual focus home sensor at 512 encoder counts. No firmware
         # ready flag is supplied: the lens has to seek, reverse and settle.
         vm.mem_write(0x4011403c, bytes([8 if focus >= 512 else 0]))
 
-    def tick(self, count=1):
-        """Advance one drive and timer cycle, servicing the real IRQ vectors."""
+    def _drive_irqs(self, count):
         for _ in range(count):
             if self.initialized:
                 self._motor_step()
-                self._irq(9)
-                self._irq(10)
-            self._irq(113)
+                yield 9
+                yield 10
+            yield 113
+
+    def tick(self, count=1):
+        """Keep the host run window open across up to one 8-slot frame.
+
+        Feed the next IRQ only when the firmware returns to idle. DMA
+        completions still take priority. No intermediate sample is skipped.
+        """
+        for start in range(0, count, 8):
+            self._drives = self._drive_irqs(min(8, count-start))
+            try:
+                self._irq(next(self._drives))
+            finally:
+                self._drives = None
 
     def home(self, limit=128):
         """Run after command 02 until the firmware marks initialization done."""
@@ -295,24 +440,33 @@ class LensMCU:
         # Model consumption only. This does not provide position feedback.
         vm.mem_write(addr, bytes(size))
 
-    @staticmethod
-    def _idle(vm, pc, size, user):
+    def _idle(self, vm, pc, size, user):
+        if self._drives is not None and not self.pending:
+            irq = next(self._drives, None)
+            if irq is not None:
+                vm.reg_write(UC_ARM_REG_PC, self._enter(16+irq))
+                return
         vm.emu_stop()
 
     @staticmethod
     def _sp(vm, pc, size, user):
         # Unicorn preserves the two low bits of SP on LDR SP, unlike Cortex-M.
-        # The RTOS uses bit 0 in its initial stack descriptor as a start flag.
-        vm.reg_write(UC_ARM_REG_SP, vm.reg_read(UC_ARM_REG_SP) & ~3)
+        # 0x5d8f8 branches around this entry on task resume. Only the
+        # initial context carries bit 0. No instruction between LDR SP
+        # and 0x5d8fa uses the stack.
+        sp = vm.reg_read(UC_ARM_REG_SP)
+        if sp & 3:
+            vm.reg_write(UC_ARM_REG_SP, sp & ~3)
 
     def _enter(self, vector):
         vm = self.vm
-        sp = vm.reg_read(UC_ARM_REG_SP) - 32
-        vm.mem_write(sp, pack('<8I', *(vm.reg_read(r) for r in _FRAME)))
-        vm.reg_write(UC_ARM_REG_SP, sp)
-        vm.reg_write(UC_ARM_REG_IPSR, vector)
-        vm.reg_write(UC_ARM_REG_LR, 0xfffffff9)
-        return unpack('<I', vm.mem_read(0x20000 + 4*vector, 4))[0]
+        frame = self._frame
+        values = frame.read(vm)
+        values[0] -= 32
+        vm.mem_write(values[0], pack('<8I', *values[1:]))
+        values[1], values[2] = vector, 0xfffffff9
+        frame.write(vm, frame._entry)
+        return unpack_from('<I', self._image, 0x20000 + 4*vector)[0]
 
     def _pend(self, vm, pc, size, user):
         # The core takes PendSV after CPSIE and the ISB at 0x5d93c.
@@ -321,17 +475,17 @@ class LensMCU:
             vm.mem_write(0xe000ed04, pack('<I', icsr & ~0x10000000))
             vm.reg_write(UC_ARM_REG_PC, self._enter(14))
 
-    @staticmethod
-    def _return(vm, exception, user):
+    def _return(self, vm, exception, user):
         # Unicorn reports EXC_RETURN as exception 8 instead of unstacking.
-        pc = vm.reg_read(UC_ARM_REG_PC)
+        frame = self._frame
+        values = frame.read(vm)
+        pc = values[-2]
         if exception != 8 or pc != 0xfffffff8:
             raise RuntimeError(f'Unexpected V020 exception {exception} at {pc:#x}')
-        sp = vm.reg_read(UC_ARM_REG_SP)
-        values = unpack('<8I', vm.mem_read(sp, 32))
-        vm.reg_write(UC_ARM_REG_SP, sp + 32)
-        for reg, val in zip(_FRAME, values):
-            vm.reg_write(reg, val | 1 if reg == UC_ARM_REG_PC else val)
+        values[1:] = unpack('<8I', vm.mem_read(values[0], 32))
+        values[0] += 32
+        values[-2] |= 1  # Resume Thumb mode.
+        frame.write(vm, frame._saved)
 
     def _run(self, entry):
         # A nonzero count installs an instruction counter in every block.

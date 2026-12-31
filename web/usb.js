@@ -2,7 +2,7 @@ import * as T from './vendor/three.module.min.js'
 
 // In the GLB the left face is +X. Work in millimetres from the mouth
 // of the STEP recess, with the long side of each receptacle along Y.
-const ports=[['USB_10G',3.55,-1],['USB_AUX',19.55,1]]
+const ports=[['USB_10G',3.55],['USB_AUX',19.55]]
 const V=(...v)=>new T.Vector3(...v)
 const {smoothstep}=T.MathUtils
 
@@ -45,109 +45,74 @@ function plug(){
   [.43,3.53,.51,.32],[-5.72,3.53,.51,.32],[-5.81,3.6,.58,.39],
   [-5.81,3.8,.96,.79],[-5.72,3.81,.98,.8],[.57,3.81,.98,.8]
  ])
+ // Restore the 3.03 mm longitudinal roll, retaining the 0.12 mm
+ // edge break on both end faces and the circular braid seat.
  const grip=loft([
-  [.46,0,0,0],[.46,5.26,2.63,2.2],[.5,5.54,2.92,2.41],
-  [.66,5.76,3.13,2.5],[.91,5.84,3.21,2.57],[1.22,5.85,3.22,2.58],
-  [13.02,5.78,3.18,2.54],[13.48,5.69,3.09,2.48],
-  [13.89,5.37,2.93,2.42],[14.16,4.8,2.72,2.34],
-  [14.26,4.22,2.51,2.32],[14.28,3.58,2.41,2.24],[14.28,0,0,0]
+  [.4,0,0,0],[.4,5.54,2.99,2.91],[.416,5.6,3.05,2.97],
+  [.46,5.644,3.094,3.014],[.52,5.66,3.11,3.03],
+  [.65,5.66,3.11,3.03],[18.29,5.66,3.11,3.03],
+  [18.42,5.66,3.11,3.03],[18.48,5.644,3.094,3.014],
+  [18.524,5.6,3.05,2.97],[18.54,5.54,2.99,2.91],
+  [18.54,2.56,2.56,2.55],
+  [18.51,2.49,2.49,2.48],[18.44,2.46,2.46,2.45],[18.1,2.46,2.46,2.45]
  ])
- const jacket=[[13.91,2.34],[14.38,2.34],[14.55,2.22],[14.6,2.11]]
- for(let i=0;i<4;i++){
-  const x=14.9+i*1.68,r=2.1-.065*i
-  jacket.push([x,r],[x+.34,r-.012],[x+.42,r-.13],[x+.64,r-.14],[x+.72,r-.034])
+ // Triangulate across the end cap instead of converging at a single
+ // vertex. A ray exactly down the axis must still hit the plug.
+ const rim=new T.Shape()
+ for(let i=0;i<41;i++){
+  const a=2*Math.PI*i/41
+  const u=2.47*Math.cos(a),v=2.47*Math.sin(a)
+  if(i)rim.lineTo(u,v)
+  else rim.moveTo(u,v)
  }
- jacket.push([22.42,1.79],[22.81,1.73],[22.91,1.69],[22.91,1.43])
- // The circular part uses a near-zero flat span so its quadrant seams
- // share the same outward normals as the squarer moulding.
- const relief=loft(jacket.map(([x,r])=>[x,r,r,r-.0001]))
- // A shallow, low-contrast USB stamp follows the mould's slight draft.
- const ink=new T.Shape()
- ink.moveTo(3.38,0)
- for(const [x,y] of [[4.85,.77],[4.85,.16],[7.55,.16],[6.45,1.26],
-                     [5.28,1.26],[5.28,1.58],[6.58,1.58],[8,.16],
-                     [10.36,.16],[10.36,-.16],[9.12,-.16],[7.68,-1.6],
-                     [6.9,-1.6],[6.9,-1.28],[7.55,-1.28],[8.67,-.16],
-                     [4.85,-.16],[4.85,-.77]])ink.lineTo(x,y)
- ink.closePath()
- const dot=(x,y,r)=>new T.Shape().absarc(x,y,r,0,Math.PI*2)
- const box=new T.Shape()
- box.moveTo(4.78,.87);box.lineTo(5.88,.87);box.lineTo(5.88,1.97);box.lineTo(4.78,1.97);box.closePath()
- const mark=new T.ShapeGeometry([ink,box,dot(6.56,-1.425,.56),dot(10.42,0,.84)])
- mark.rotateY(.00339).translate(0,0,3.237)
- return {shell,insulator,grip,relief,mark}
+ rim.closePath()
+ const socket=new T.ShapeGeometry(rim).rotateY(Math.PI/2).translate(18.24,0,0)
+ const bolt=new T.Shape()
+ bolt.moveTo(-1.26,3.26)
+ for(const [x,y] of [[-2.98,-.51],[-1.51,-.18],[-2.05,-1.91],[-2.5,-1.56],
+  [-2.47,-3.25],[-1.02,-2.25],[-1.61,-2.13],[.04,.93],[-1.56,.57],[.12,3.26]])bolt.lineTo(x,y)
+ bolt.closePath()
+ const mark=new T.ShapeGeometry(bolt)
+ mark.center().rotateZ(Math.PI/2).translate(9.47,0,3.118)
+ // Both leads share a rigid cylinder along the plug's local X axis.
+ const lead=new T.CylinderGeometry(radius,radius,length,40,1,true)
+ lead.rotateZ(-Math.PI/2).translate(exit+length/2,0,0)
+ return {shell,insulator,grip,socket,mark,lead,braid:weave()}
 }
 
-// Dynamic tube. Parallel-transport a cross section down the centreline;
-// update the existing positions and normals only while the lead is moving.
-function flex(lead,side){
- const segments=64,sides=20,num=(segments+1)*sides
- const g=new T.BufferGeometry(),indices=[]
- const point=new T.BufferAttribute(new Float32Array(num*3),3).setUsage(T.DynamicDrawUsage)
- const normal=new T.BufferAttribute(new Float32Array(num*3),3).setUsage(T.DynamicDrawUsage)
- const ring=[]
- for(let j=0;j<sides;j++){
-  const a=2*Math.PI*j/sides
-  ring.push([Math.cos(a),Math.sin(a)])
-  for(let i=0;i<segments;i++){
-   const a=i*sides+j,b=i*sides+(j+1)%sides
-   indices.push(a,b,a+sides,b,b+sides,a+sides)
+// The longitudinal fade is part of the weave, independent of the pose.
+const radius=2.28,focus=10,length=focus+6,exit=18.28,repeats=10
+function weave(){
+ const size=128,pitch=2*Math.PI*radius/repeats
+ const height=Math.ceil(size*length/pitch)
+ const data=new Uint8Array(size*height*4)
+ for(let y=0;y<height;y++){
+  const distance=length*y/(height-1)
+  const detail=1-smoothstep(distance,focus-3,length-1)
+  const opacity=1-smoothstep(distance,focus-3,length)
+  for(let x=0;x<size;x++){
+   // Interlace diagonal yarns in pairs, with finer filaments per strand.
+   const a=2*(x/size+distance/pitch),b=2*(x/size-distance/pitch)
+   const over=((Math.floor(a)+Math.floor(b))&3)<2
+   const t=over?a:b,s=over?b:a
+   const crown=Math.pow(Math.abs(Math.sin(Math.PI*t)),.48)
+   const filament=.92+.08*Math.cos(Math.PI*8*t)
+   const v=51+195*crown*filament*(.94+.06*Math.abs(Math.sin(Math.PI*s)))
+   const i=4*(y*size+x)
+   data[i]=data[i+1]=data[i+2]=168+(v-168)*detail
+   data[i+3]=Math.round(255*opacity)
   }
  }
- g.setIndex(indices);g.setAttribute('position',point);g.setAttribute('normal',normal)
- lead.geometry=g
- const curve=new T.CubicBezierCurve3(V(22.6,0,0),V(34+side*3,0,0),V(),V())
- const axis=V(),a=V(),b=V(),n=V()
- const path=Array.from({length:segments+1},()=>V())
- return (gravity,split,eye)=>{
-  const offset=lead.parent.position
-  // The upper lead takes the wider bend. The two tails fan apart, leaving
-  // access to the other plug even when looking directly at this side.
-  const inverted=smoothstep(-gravity.x,0,.85)
-  const fan=side*(split?5:19)
-  curve.v2.set(44+side*10,-30*inverted,fan).addScaledVector(gravity,38)
-  curve.v3.set(51+side*10,-100*inverted,fan*2.3).addScaledVector(gravity,238)
-  for(let i=0;i<=segments;i++){
-   const p=path[i]
-   const t=(i/segments)**1.38
-   curve.getPoint(t,p)
-   if(split)p.x+=480*t**6
-   // The first bend cannot fold into the body, even if the socket faces
-   // up. Let the tail turn back only after it has cleared the underside.
-   if(p.x<12&&p.y>-68){
-    const w=smoothstep(-p.y,44,68)
-    p.x+=(12-p.x)*(1-w)
-   }
-   // During rapid rotations the tail may still be swinging towards the
-   // eye. Keep it behind the pulled-out accessories in the foreground.
-   if(!split){
-    const depth=eye.dot(p)+eye.dot(offset)+eye.x*56.35-eye.z*6.145
-    const over=Math.max(0,depth-105)
-    p.addScaledVector(eye,-over*over/(over+5))
-   }
-  }
-  a.set(0,1,0)
-  for(let i=0;i<=segments;i++){
-   const p=path[i]
-   if(i===0)axis.set(1,0,0)
-   else axis.subVectors(path[Math.min(segments,i+1)],path[i-1]).normalize()
-   b.crossVectors(axis,a).normalize()
-   a.crossVectors(b,axis).normalize()
-   const radius=1.56
-   for(let j=0;j<sides;j++){
-    const [u,v]=ring[j]
-    n.copy(a).multiplyScalar(u).addScaledVector(b,v)
-    const index=i*sides+j
-    point.setXYZ(index,p.x+n.x*radius,p.y+n.y*radius,p.z+n.z*radius)
-    normal.setXYZ(index,n.x,n.y,n.z)
-   }
-  }
-  point.needsUpdate=normal.needsUpdate=true
-  g.computeBoundingSphere()
- }
+ const map=new T.DataTexture(data,size,height)
+ map.wrapS=T.RepeatWrapping
+ map.repeat.x=repeats
+ map.generateMipmaps=true
+ map.minFilter=T.LinearMipmapLinearFilter;map.magFilter=T.LinearFilter
+ map.anisotropy=4;map.needsUpdate=true
+ return map
 }
 
-function cable(shapes,key,y,side){
+function cable(shapes,key,y){
  const group=new T.Group()
  group.name=key
  group.visible=false
@@ -162,30 +127,29 @@ function cable(shapes,key,y,side){
  }
  add('Steel shell',shapes.shell,0xbcb9b0,.27,.82)
  add('Insulator',shapes.insulator,0x101011,.72,0)
- parts.push(add('Overmould',shapes.grip,0x212225,.48,.09))
- for(const angle of [0,Math.PI])add('Stamp',shapes.mark,0x37383b,.40,.08).rotation.x=angle
- parts.push(add('Strain relief',shapes.relief,0x17181b,.57,.04))
- const lead=add('Cable',new T.BufferGeometry(),0x191a1c,.59,.015)
- const bend=flex(lead,side)
- const value={group,parts,key,y,connected:false,progress:0}
- value.advance=(dt,gravity,moved,split,eye)=>{
+ parts.push(add('Overmould',shapes.grip,0x242425,.37,.035))
+ parts.push(add('Cable recess',shapes.socket,0x101011,.65,0))
+ for(const angle of [0,Math.PI])add('Thunderbolt mark',shapes.mark,0xbdbdbd,.49,.05).rotation.x=angle
+ const lead=add('Cable',shapes.lead,0x2b2b2d,.72,0)
+ lead.material.map=lead.material.bumpMap=shapes.braid
+ lead.material.bumpScale=.085
+ lead.material.transparent=true
+ lead.material.depthWrite=false
+ const value={group,parts,key,y,connected:false,progress:0,travel:0,contact:null}
+ value.advance=dt=>{
   const goal=Number(value.connected)
-  const moving=Math.abs(value.progress-goal)>0
-  if(!moving&&(!goal||!moved))return false
-  const t=value.progress+=Math.sign(goal-value.progress)*Math.min(dt/.31,Math.abs(goal-value.progress))
-  group.visible=t>0
-  if(!group.visible)return true
-  group.position.x=19*(1-smoothstep(t,.04,.96))
-  const opacity=smoothstep(t,0,.24)
-  for(const mesh of group.children){
-   const mat=mesh.material
-   mat.opacity=opacity
-   const fading=opacity<1
-   if(mat.transparent!==fading){
-    mat.transparent=fading;mat.depthWrite=!fading;mat.needsUpdate=true
-   }
+  if(value.progress===goal)return false
+  const duration=value.connected ? .48 : .40
+  const t=value.progress+=Math.sign(goal-value.progress)*Math.min(dt/duration,Math.abs(goal-value.progress))
+  // The steel tip meets the socket near the end of insertion, and
+  // separates near the start of withdrawal. Consume each cue once.
+  if(value.contact&&(value.connected?t>=.86:t<=.84)){
+   value.contact(value.connected)
+   value.contact=null
   }
-  bend(gravity,split,eye)
+  if(t===0||t===1)value.travel=0
+  group.visible=t>0
+  if(t===1)group.position.x=0
   return true
  }
  return value
@@ -234,36 +198,43 @@ export function createUSB(root){
   if(raycaster.intersectObjects(blockers,true)[0]?.distance<distance-.001)return ''
   return best
  }
- function setConnected(key,connected){
+ function setConnected(key,connected,contact=null){
   const s=sockets.find(s=>s.key===key)
-  if(s)s.connected=!!connected
+  if(!s||s.connected===connected)return
+  s.connected=connected
+  s.contact=contact
  }
- // The view orbits a stationary model. Transform screen gravity into the
- // same local frame and let the hanging lead settle with damped inertia.
- const eye=V(),previous=V(),target=V(),down=V(0,-1,0),speed=V(),force=V()
- let wasSplit=false
- function update(dt,yaw=0,pitch=0,split=false){
-  const s=Math.sin(pitch),cy=Math.cos(pitch)
-  eye.set(-Math.sin(yaw)*cy,s,-Math.cos(yaw)*cy)
-  if(split)target.set(0,-1,0)
-  else target.set(-Math.sin(yaw)*s,-Math.cos(pitch),-Math.cos(yaw)*s)
-  let moved=split!==wasSplit||!split&&eye.distanceToSquared(previous)>1e-10
-  previous.copy(eye)
-  wasSplit=split
-  if(split||sockets.every(c=>!c.progress&&!c.connected)){
-   down.copy(target);speed.set(0,0,0)
-  }else if(down.distanceToSquared(target)+speed.lengthSq()>.000001){
-   const steps=Math.ceil(dt*120)
-   for(let i=0;i<steps;i++){
-    force.subVectors(target,down).multiplyScalar(145).addScaledVector(speed,-17)
-    speed.addScaledVector(force,dt/steps)
-    down.addScaledVector(speed,dt/steps)
-   }
-   moved=true
+ // Measure the distance to leave the view along the socket axis. End-on,
+ // the first plane crossed is the near plane. In split view clear both.
+ const frustum=new T.Frustum(),projection=new T.Matrix4(),origin=V(),axis=V()
+ function clearance(view){
+  frustum.setFromProjectionMatrix(projection.multiplyMatrices(view.projectionMatrix,view.matrixWorldInverse))
+  let distance=Infinity
+  for(const plane of frustum.planes){
+   const rate=-plane.normal.dot(axis)
+   // Allow for the 6 mm steel tip and its lateral extent.
+   if(rate>0)distance=Math.min(distance,(plane.distanceToPoint(origin)+9)/rate)
   }
+  return distance
+ }
+ function layout(view,secondView){
+  for(const socket of sockets){
+   const {group,y,progress}=socket
+   if(progress===0||progress===1)continue
+   if(!socket.travel){
+    mount.localToWorld(origin.set(0,y,0))
+    axis.set(1,0,0).transformDirection(mount.matrixWorld)
+    socket.travel=Math.max(14,clearance(view),secondView?clearance(secondView):0)
+   }
+   // Keep the final seating stroke and its sound timing independent of zoom.
+   const out=1-progress
+   group.position.x=14*smoothstep(out,0,.5)+(socket.travel-14)*smoothstep(out,.24,1)
+  }
+ }
+ function update(dt){
   let dirty=false
-  for(const c of sockets)dirty=c.advance(dt,down,moved,split,eye)||dirty
+  for(const c of sockets)dirty=c.advance(dt)||dirty
   return dirty
  }
- return {hit,setConnected,update}
+ return {hit,setConnected,update,layout}
 }

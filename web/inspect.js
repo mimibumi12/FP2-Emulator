@@ -37,8 +37,8 @@ export function createInspector(scene,renderer,dirty,topCamera){
  backdrop.renderOrder=-1
  display.add(backdrop)
  let camera,selected,started,split,closing=false,progress=0,from=0
- const companion=new T.Group(),upperView=new T.OrthographicCamera()
- display.add(companion)
+ const companions=new T.Group(),upperView=new T.OrthographicCamera()
+ display.add(companions)
  const resting=new T.Quaternion(),eye=new T.Quaternion()
  const reduced=matchMedia('(prefers-reduced-motion: reduce)')
  const origin=new T.Vector3(),forward=new T.Vector3()
@@ -81,7 +81,7 @@ export function createInspector(scene,renderer,dirty,topCamera){
   renderer.setRenderTarget(null)
   for(const obj of hidden)obj.visible=true
  }
- const buttons=[['BATTERY_PACK',$('inspectPack')],['BATTERY_SD',$('inspectSD')]]
+ const buttons=[['BATTERY_PACK',$('inspectPack')],['BATTERY_SD',$('inspectSD')],['LENS',$('inspectLens')]]
  const pointer=new T.Vector2(),pt=new T.Vector3()
  let parts,drag,scale=1,span=0,offsetX=0,offsetY=0
  const frame=new T.Quaternion(),rotation=new T.Quaternion(),turn=new T.Euler()
@@ -105,15 +105,18 @@ export function createInspector(scene,renderer,dirty,topCamera){
   const item=parts?.detached(key)
   if(!item||dialog.open)return false
   rig.clear()
-  for(const child of item.object.children)if(child.userData.battery===key)rig.add(child.clone())
+  for(const child of item.object.children)if(key==='LENS'||child.userData.battery===key)rig.add(child.clone())
   selected=item
   closing=false;progress=0
-  companion.clear()
-  const other=parts.detached(buttons.find(([name])=>name!==key)[0])
-  if(other){
+  companions.clear()
+  for(const [name] of buttons){
+   const other=parts.detached(name)
+   if(!other||name===key)continue
+   const companion=new T.Group()
    for(const child of other.object.children)companion.add(child.clone())
    companion.userData.item=other
-  }else companion.userData.item=null
+   companions.add(companion)
+  }
   started=performance.now()
   camera.getWorldDirection(forward).negate()
   origin.set(0,0,0).project(camera)
@@ -124,7 +127,7 @@ export function createInspector(scene,renderer,dirty,topCamera){
   rotation.setFromEuler(turn.set(.10,-.16,-.025,'XYZ'))
   offsetX=offsetY=0;scale=1
   fit.textContent='100%'
-  dialog.setAttribute('aria-label',translate(item.sd?'SD 卡':'BP-91 电池'))
+  dialog.setAttribute('aria-label',key==='LENS'?'LUMIX S 18–40 mm':translate(item.sd?'SD 卡':'BP-91 电池'))
   document.body.style.setProperty('--near','0')
   document.body.classList.add('inspecting')
   dialog.showModal()
@@ -142,8 +145,8 @@ export function createInspector(scene,renderer,dirty,topCamera){
    dialog.close()
    return true
   }
-  const other=companion.userData.item
-  if(other){
+  for(const companion of companions.children){
+   const other=companion.userData.item
    other.object.getWorldPosition(pt).project(camera)
    companion.position.set(pt.x*w/2,pt.y*h/2,0)
    companion.quaternion.copy(other.tilt)
@@ -203,7 +206,7 @@ export function createInspector(scene,renderer,dirty,topCamera){
  dialog.oncancel=e=>{e.preventDefault();returnToTray()}
  dialog.onclose=()=>{
   dialog.classList.remove('returning')
-  companion.clear()
+  companions.clear()
   document.body.style.removeProperty('--near')
   stop();rig.clear();selected=null
   document.body.classList.remove('inspecting')
@@ -215,8 +218,8 @@ export function createInspector(scene,renderer,dirty,topCamera){
  $('inspectMinus').onclick=()=>zoom(.8)
  fit.onclick=reset
  dialog.onpointerdown=e=>{
-  if(closing||e.target!==dialog||!e.isPrimary||e.button!==0)return
-  drag={id:e.pointerId,x:e.clientX,y:e.clientY,start:rotation.clone(),offsetX,offsetY,pan:e.shiftKey,hit:under(e)}
+  if(closing||e.target!==dialog||!e.isPrimary||(e.button!==0&&e.button!==2))return
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,start:rotation.clone(),offsetX,offsetY,pan:e.button===2||e.shiftKey,hit:under(e)}
   dialog.setPointerCapture(e.pointerId)
   dialog.classList.add('turning')
  }
@@ -235,7 +238,7 @@ export function createInspector(scene,renderer,dirty,topCamera){
  }
  dialog.onpointerup=e=>{
   if(!drag||drag.id!==e.pointerId)return
-  if(!drag.hit&&!drag.moved)returnToTray()
+  if(!drag.pan&&!drag.hit&&!drag.moved)returnToTray()
   stop()
  }
  dialog.onlostpointercapture=dialog.onpointercancel=stop

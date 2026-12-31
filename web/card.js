@@ -1,3 +1,4 @@
+import {recordTone} from './mechanics.js'
 import {t,english} from './language.js'
 import * as T from './vendor/three.module.min.js'
 
@@ -10,7 +11,7 @@ async function request(path,body){
  if(!r.ok)throw Error(json.error||'无法访问虚拟存储')
  return json
 }
-export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty,view,ready}){
+export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty,view,ready,updateRecordLights}){
  const recording=$('#recording'),panel=$('#review'),transport=$('.transport'),scrub=$('#scrub')
  const picker=$('#qrFile'),read=$('#readImage')
  let medium='SD 卡',look='',storage='',cardAvailable=false
@@ -52,6 +53,7 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
   clearInterval(timer)
   recording.hidden=!active
   recordingStart=active?Date.now()-elapsed*1000:0
+  updateRecordLights()
   if(active){
    const update=()=>recording.querySelector('span').textContent=clock((Date.now()-recordingStart)/1000)
    update()
@@ -83,9 +85,11 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
   busy=true
   exit()
   try{
+   const wasRecording=!!recordingStart
    const result=await request(movie?(recordingStart?'finish':'record'):'photo','')
    if(ticket!==generation)return
    setRecording(result.recording)
+   if(movie&&wasRecording!==!!result.recording)recordTone(!!result.recording)
    if(result.item){
     toast(t('已保存到')+(english?' ':'')+t(medium)+'  ·  '+result.item.name,1800)
    }

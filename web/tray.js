@@ -6,7 +6,7 @@ const V=(...args)=>new T.Vector3(...args)
 
 // Rebuild the soft silhouette only when the object turns relative to the eye.
 // Take support points from the projected moulding, including the curved ends.
-function shadowFor(object,span){
+export function shadowFor(object,span,samples){
  const canvas=document.createElement('canvas')
  canvas.width=canvas.height=256
  const ctx=canvas.getContext('2d')
@@ -23,7 +23,11 @@ function shadowFor(object,span){
   if(Math.abs(last.dot(q))>.999999)return
   last.copy(q)
   const outline=[]
-  for(const child of object.children){
+  if(samples)for(const point of samples){
+   p.copy(point).applyQuaternion(q)
+   outline.push([p.x,-p.y])
+  }
+  else for(const child of object.children){
    const a=child.geometry.attributes.position
    child.updateMatrix()
    for(let i=0;i<a.count;i++){
@@ -107,7 +111,7 @@ export function createTray(base,pack,card,state){
   if(!hold.rebound)hold=null
   return true
  }
- function layout(camera,width,height,split){
+ function layout(camera,width,height,split,lensSpace=0){
   const unit=(camera.right-camera.left)/(width*camera.zoom)
   camera.getWorldDirection(forward)
   base.getWorldQuaternion(orientation).invert().multiply(camera.quaternion)
@@ -120,7 +124,7 @@ export function createTray(base,pack,card,state){
    const snap=held?smoothstep(hold.blend,0,1):0
    const size=Math.min(width*.119,height*(split?.174:.201),180)*(sd?.75:1)
    const left=width*.093
-   const top=height*(split?(sd?.786:.603):(sd?.646:.382))
+   const top=height*(split?(sd?.786:.603):(sd?.646:.382)+.11*lensSpace)
    const blend=held?smoothstep(hold.rebound??1,0,1):0
    const px=held?lerp(left,hold.x,blend):left,py=held?lerp(top,hold.y,blend):top
    const scale=unit*size/item.size

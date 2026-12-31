@@ -86,7 +86,7 @@
          return true;
 --- a/r2y.inc
 +++ b/r2y.inc
-@@ -73,10 +73,24 @@
+@@ -73,8 +73,22 @@
      }
      qemu_set_irq(r2y_lines[index],pending!=0);
  }
@@ -108,17 +108,15 @@
 +        if((value&3)==1)timer_mod(still_r2y,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+800000);
 +        else timer_del(still_r2y);
 +    }
-     for(unsigned i=0;i<ARRAY_SIZE(r2y_status);i++) {
-         unsigned status=r2y_status[i];
-         if (reg!=status && reg!=status-4) continue;
-@@ -91,6 +105,7 @@
+     if (offset==0x88004 && getenv("FP2_LIVE")) {
+@@ -112,6 +126,7 @@
  static void r2y_init(DeviceState *ic,FP2Bank *bank)
  {
      r2y_bank=bank;
 +    still_r2y=timer_new_ns(QEMU_CLOCK_VIRTUAL,r2y_complete,NULL);
      for(int i=0;i<2;i++)
          r2y_lines[i]=qdev_get_gpio_in(ic,177+i-32);
- }
+     live_r2y=timer_new_ns(QEMU_CLOCK_VIRTUAL,live_r2y_done,NULL);
 --- a/rsz.inc
 +++ b/rsz.inc
 @@ -97,6 +97,7 @@

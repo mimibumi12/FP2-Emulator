@@ -120,6 +120,126 @@ class RuntimeTest(unittest.TestCase):
             self.assertEqual(mcu.status, (1, 0))
             self.assertEqual(mcu.focus_reference, focus_reference(index))
 
+    def test_retract_and_extend(self):
+        mcu = LensMCU()
+        mcu.set_retracted(True)
+        prepare(mcu)
+        self.assertTrue(mcu.retracted)
+        self.assertEqual(mcu.registers[0x224] & 4, 4)
+        mcu.set_zoom(236)
+        mcu.tick(4)
+        self.assertTrue(mcu.retracted)
+        mcu.set_retracted(False)
+        mcu.tick(48)
+        self.assertFalse(mcu.retracted)
+        self.assertEqual(mcu.registers[0x224] & 4, 0)
+        self.assertEqual(unpack_from('>H', mcu.registers, 0x208)[0], 400)
+        mcu.set_retracted(True)
+        mcu.tick(8)
+        self.assertTrue(mcu.retracted)
+        self.assertEqual(mcu.status[0] & 0x80, 0x80)
+        with self.assertRaises(ValueError):
+            mcu.set_retracted(2)
+
+    def test_focus_ring_and_counter_wrap(self):
+        mcu = LensMCU()
+        mcu.set_switch(0)
+        prepare(mcu)
+        start_stream(mcu)
+        self.assertEqual(mcu.registers[0], 1)
+        start = mcu.focus_position
+        mcu.turn_focus(-1)
+        self.assertEqual(mcu.focus_position, start)
+        mcu.tick(48)
+        self.assertEqual(mcu.registers[0x225:0x227], b'\0\1')
+        self.assertLess(mcu.focus_position, start)
+        mcu.turn_focus(12)
+        mcu.tick(48)
+        self.assertEqual(unpack_from('>h', mcu.registers, 0x225)[0], -11)
+        self.assertGreater(mcu.focus_position, start)
+        self.assertLess(unpack_from('>I', mcu.registers, 0x20a)[0], 0x7fffffff)
+        self.assertEqual(unpack('>6H', mcu.focus_samples)[-1], mcu.focus_position)
+        for delta in (0, 128, -128, 2.5):
+            with self.assertRaises(ValueError):
+                mcu.turn_focus(delta)
+
+    def test_retracted_ring_is_not_a_motor_command(self):
+        mcu = LensMCU()
+        mcu.set_switch(0)
+        prepare(mcu)
+        start_stream(mcu)
+        mcu.set_retracted(True)
+        mcu.tick(48)
+        self.assertTrue(mcu.retracted)
+        before = mcu.focus_position
+        mcu.turn_focus(127)
+        mcu.tick(48)
+        self.assertEqual(mcu.focus_position, before)
+        mcu.turn_focus(-127)
+        mcu.tick(48)
+        self.assertEqual(mcu.focus_position, before)
+
+    def test_optical_reference_after_zoom(self):
+        mcu = LensMCU()
+        self.assertEqual(mcu.optical_reference, mcu.focus_reference)
+        prepare(mcu)
+        start_stream(mcu)
+        for index in (0, 118, 232, 236, 0):
+            mcu.set_zoom(index)
+            mcu.tick(48)
+            target = mcu.optical_reference
+            self.assertLess(abs(target - mcu.focus_reference), 10)
+            payload = pack('>BHH', 2, target, 0x7bc0) + bytes(45)
+            transfer(mcu, 9, b'\x01', payload)
+            mcu.tick(24)
+            self.assertEqual(mcu.focus_position, target)
+            self.assertEqual(unpack_from('>I', mcu.registers, 0x20a)[0], 0x7fffffff)
+
+    def test_half_metre_plane_across_zoom(self):
+        mcu = LensMCU()
+        prepare(mcu)
+        start_stream(mcu)
+        for index in (0, 41, 87, 130, 194, 236):
+            mcu.set_zoom(index)
+            mcu.tick(48)
+            target=mcu.plane_reference
+            self.assertGreater(target, mcu.optical_reference)
+            transfer(mcu, 9, b'\x01', pack('>BHH', 2, target, 0x7bc0) + bytes(45))
+            mcu.tick(48)
+            self.assertEqual(mcu.focus_position, target)
+            distance=unpack_from('>I', mcu.registers, 0x20a)[0]
+            self.assertLessEqual(abs(distance-500), 1)
+
+    def test_body_can_disable_ring(self):
+        mcu = LensMCU()
+        mcu.set_switch(0)
+        prepare(mcu)
+        start_stream(mcu)
+        transfer(mcu, 9, b'\x20', bytes(32) + bytes.fromhex('02000252000000a005010100fffffe000000'))
+        mcu.tick(8)
+        self.assertEqual(mcu.registers[0], 2)
+        before = mcu.focus_position
+        mcu.turn_focus(16)
+        mcu.tick(48)
+        self.assertEqual(mcu.focus_position, before)
+
+    def test_focus_backlash_at_same_target(self):
+        mcu = LensMCU()
+        prepare(mcu)
+        start_stream(mcu)
+        results = []
+        for target in (7400, 7500, 7400, 7400):
+            payload = pack('>BHH', 2, target, 0x7bc0) + bytes(45)
+            transfer(mcu, 9, b'\x01', payload)
+            mcu.tick(24)
+            self.assertEqual(mcu.status, (1, 0))
+            if target == 7400:
+                results.append((mcu.focus_position,
+                                unpack_from('>I', mcu.registers, 0x20a)[0]))
+        self.assertEqual(results[0][0], 7400)
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[1], results[2])
+
     def test_focus_round_trip(self):
         mcu = LensMCU()
         prepare(mcu)

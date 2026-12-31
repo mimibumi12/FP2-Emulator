@@ -2,7 +2,7 @@
 // Milbeaut IM_PRO signal-generator experiment. 1002 offsets 0xa8040,
 // 0xa8060, 0xa8240 and 0x39ec10 define the SG trigger state machine.
 // 0xa49d0, 0xa5000, 0xa50f0 are the three corresponding IRQ handlers.
-// This is an estimated 60 Hz sync source, not an image generator.
+// Frame cadence follows the programmed SG mode. No image generation here.
 typedef struct {
     unsigned index;
     QEMUTimer *timer;
@@ -14,25 +14,40 @@ typedef struct {
 
 static FP2Bank *sensor_regs;
 static FP2SensorSync sensor_sync[4];
+enum { AF_HALF_NS=4166667 };
 static int64_t sync_half_ns=8333333;
 static int64_t sensor_phase_ns(void)
 {
-    // Dual SG mode programs a 62.666 ms pre-VD deadline plus
-    // a second 1 ms interval. A nominal 15 Hz cycle fits both.
-    if (getenv("FP2_DUAL_RATE") && sensor_sync[1].active) return 33333333;
+    // Both SGs use 2357+3 lines at 30 Hz and 589+3 at 120 Hz.
+    // Timer 3 runs at CLKSEL10 / (2, 8, 32). The two PREVD intervals
+    // sum to 32.333 ms and 7.333 ms respectively. Only use the fast
+    // cadence once both sensor paths have selected the same geometry.
+    if (getenv("FP2_DUAL_RATE") && sensor_sync[1].active) {
+        const uint8_t *g=sensor_regs->bytes+0x800;
+        if (ldl_le_p(g+0x1c)==3 && ldl_le_p(g+0x11c)==3) {
+            unsigned lines=ldl_le_p(g+0x18);
+            if (ldl_le_p(g+0x118)==lines) {
+                if (lines==589) return AF_HALF_NS;
+                if (lines==2357) return 16666667;
+            }
+        }
+        return 33333333;
+    }
     return sync_half_ns;
 }
 
 static qemu_irq sensor_lines[5];
 // Keep serial receiver and processing boundaries on a periodic clock.
 // Avoid accumulating callback latency. Never replay a backlog of edges
-// after a stall, or shorten the dual-mode 62.666 + 1 ms guest deadline.
+// after a stall, or shorten the guest pre-VD deadline.
 static bool paced_sensor;
 static void sensor_next(QEMUTimer *timer, int64_t *deadline)
 {
     int64_t now=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     int64_t phase=sensor_phase_ns();
-    int64_t margin=phase==33333333 ? 400000 : phase/4;
+    // A late half-frame may borrow up to 2.9 ms at high rate, while
+    // keeping the next edge in the future. Never replay missed edges.
+    int64_t margin=phase==AF_HALF_NS ? 2900000 : phase==33333333 ? 400000 : phase/4;
     int64_t next=*deadline+phase;
     if (!paced_sensor || next<now+phase-margin || next>now+phase)
         next=now+phase;
@@ -62,7 +77,11 @@ static void sensor_rx_edge(void *opaque)
 {
     FP2LinkRx *rx=opaque;
     uint8_t *r=sensor_regs->bytes+0x1500+rx->index*0x400;
-    if (((ldl_le_p(r+4)>>14)&3)!=1 || !sensor_sync[0].active) return;
+    if (((ldl_le_p(r+4)>>14)&3)!=1) return;
+    // Stopping SG inhibits the next frame start, but must not discard
+    // the matching end of a frame already accepted by this receiver.
+    // +3a0890 waits for both link boundaries on an AF mode change.
+    if (!sensor_sync[0].active && rx->pending_edge!=0x10) return;
     // Link activity only, with no invented payload or DMA completion.
     uint32_t event=rx->pending_edge;
     stl_le_p(r+8,ldl_le_p(r+8)|event);
@@ -70,7 +89,7 @@ static void sensor_rx_edge(void *opaque)
     // boundary for the two-receiver wait at 0x3a0890. The interval is an
     // estimate. Never set interrupt flags in guest task memory.
     rx->pending_edge=event==2 ? 0x10 : 2;
-    sensor_next(rx->edge,&rx->deadline);
+    if (sensor_sync[0].active) sensor_next(rx->edge,&rx->deadline);
     if (rx->reports++<32)
         fprintf(stderr,"SENSOR link=%u edge=%x mask=%x ns=%" PRId64 "\n",
                 rx->index,event,ldl_le_p(r+12),qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
@@ -115,7 +134,34 @@ static bool sensor_rx_write(hwaddr offset,uint32_t value)
 }
 // IRQ199, 1002 0xa6150. The guest ISR fans out to the statistics
 // consumers (0x3a29f0), including AE/AWB and the associated write windows.
-// This models window timing; it does not invent scene statistics.
+#include <math.h>
+// SPI0 sensor writes: 81, big-endian address, little-endian data.
+// +db298 clocks the bytes, +db43c deasserts chip select. Retain only
+// the exposure registers in the repeated live-view sequence.
+static struct {
+    unsigned n,addr;
+    uint8_t reg[0x60];
+} sensor_spi;
+
+static void sensor_serial(unsigned off,unsigned value)
+{
+    if (off==0x3c) sensor_spi.n=0;
+    if (off!=0) return;
+    switch (sensor_spi.n) {
+    case 0:
+        if (value!=0x81) return;
+        break;
+    case 1: sensor_spi.addr=value<<8;break;
+    case 2: sensor_spi.addr|=value;break;
+    default:
+        if (sensor_spi.addr<sizeof(sensor_spi.reg))
+            sensor_spi.reg[sensor_spi.addr]=value;
+        sensor_spi.addr++;
+    }
+    sensor_spi.n++;
+}
+static void meter_measure(const uint8_t *window,const uint8_t *writer);
+
 static qemu_irq sensor_stat_irq;
 static unsigned stat_reports;
 static void sensor_stat_update(void)
@@ -212,6 +258,7 @@ static void sensor_stat_tick(void)
         uint8_t *a=r+0x26a00+i*0x100;
         if ((ldl_le_p(a)&3)==1 && (ldl_le_p(a+0x1c)&1)) {
             stl_le_p(a+0x20,ldl_le_p(a+0x20)|1);
+            if (i==0) meter_measure(r+0x26000,a);
             active|=1u<<(4+i);
         }
     }
@@ -330,21 +377,49 @@ static void sensor_lines_update(void)
     qemu_set_irq(sensor_lines[2],(sg&0x10101010)!=0);
 }
 
+static bool vd_oneshot_active(void);
+static bool lm_transfer_pending(int64_t vd, int64_t now);
+static void lm_frame_clock(unsigned slots);
+static void lm_sample_optics(void);
+static void contrast_expose(bool fast);
+
 static void sensor_sync_tick(void *opaque)
 {
     FP2SensorSync *s=opaque;
     uint8_t *r=sensor_regs->bytes;
     if (!s->active) return;
+    // +39e818: SG1 VD is the reference edge for lens timers 13/14.
+    // Keep the motor clock independent of the number of serial queries.
+    // In the matching 120 Hz mode both comparators share a crystal.
+    // Drive both from one deadline to avoid relative drift under load.
+    bool paired=s->index<=1 && sensor_sync[0].active && sensor_phase_ns()==AF_HALF_NS;
+    if (paired && s->index) return;
+    static int64_t vd;
+    if (paired && !s->second) {
+        int64_t now=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        if (now-vd<3*AF_HALF_NS && (vd_oneshot_active() || lm_transfer_pending(vd,now))) {
+            timer_mod(s->timer,now+50000);
+            return;
+        }
+        vd=now;
+        lm_frame_clock(2);
+    } else if (s->index==1 && !s->second && sensor_phase_ns()==16666667 &&
+               sensor_sync[0].active) {
+        lm_frame_clock(8);
+    }
     // Two independently enabled comparator groups per SG. Their physical
     // line positions and source clock are not calibrated. Do not raise
     // the local fault IRQ or any capture/DMA-complete events.
     uint32_t bit=1u<<((s->index*8)+(s->second?4:0));
     uint32_t enabled=ldl_le_p(r+0x160);
-    if (enabled&bit) {
+    if (paired) bit|=bit<<8;
+    bit&=enabled;
+    if (bit) {
         stl_le_p(r+0x164,ldl_le_p(r+0x164)|bit);
         sensor_lines_update();
     }
     if (!s->index && s->second) {
+        if (unlikely(af_trace!=NULL)) af_log("sensor %u %u",ldl_le_p(r+0x818),ldl_le_p(r+0x918));
         // The first receiver group is connected to IRQ181. Its ISR at
         // 0x39d70c reports a boundary separately from the SG comparators.
         if (getenv("FP2_BOUNDARY") && (ldl_le_p(r+0xf8)&1) &&
@@ -381,18 +456,37 @@ static void sensor_sync_tick(void *opaque)
                 tdnr_update(i,true);
             }
         }
+        if (paired) lm_sample_optics();
+        contrast_expose(paired);
         sensor_stat_tick();
         pas_clock(true);
         stream_clock(true);
         r2y_update(0,true);
-        r2y_update(1,true);
+        if (!getenv("FP2_LIVE") || !r2y_bank || ldl_le_p(r2y_bank->bytes+0x88004)!=0x11)
+            r2y_update(1,true);
     }
     if (s->ticks++<6) {
         fprintf(stderr,"SENSOR phase=%x enable=%x ns=%" PRId64 "\n",
                 bit,enabled,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     }
     s->second=!s->second;
+    if (paired) {
+        // Both generators stop and re-arm at the mode change.
+        sensor_sync[1].second=s->second;
+    }
     sensor_next(s->timer,&s->deadline);
+    if (paired && s->second) {
+        // The readout belongs to this VD. Compressing its first half
+        // after a late ISR would sample the motor before mid-exposure.
+        timer_mod(s->timer,vd+AF_HALF_NS);
+    }
+    if (paired && !s->second) {
+        // A delayed host wake-up must not re-arm the timers before
+        // PREVD (7.333 ms) and the 7.033 ms serial read complete.
+        // Recover phase gradually, keeping 0.8 ms of the 1 ms guard.
+        int64_t earliest=vd+2*AF_HALF_NS-200000;
+        if (s->deadline<earliest) timer_mod(s->timer,earliest);
+    }
 }
 
 static bool sensor_write(FP2Bank *bank,hwaddr offset,uint64_t value,unsigned size)
@@ -457,13 +551,23 @@ static bool sensor_write(FP2Bank *bank,hwaddr offset,uint64_t value,unsigned siz
         if (command==3) return false;
         bool enable=command==1;
         if (s->active!=enable) {
+            // A paired SG1 has no independent timer. Resume it if the
+            // host firmware stops only SG0, rather than losing its edges.
+            if (!enable && !s->index && sensor_sync[1].active &&
+                !timer_pending(sensor_sync[1].timer)) {
+                sensor_sync[1].deadline=0;
+                sensor_next(sensor_sync[1].timer,&sensor_sync[1].deadline);
+            }
             s->deadline=0;
             s->active=enable;
+            if (!enable && s->index==1) lm_frame_clock(0);
             // A receiver may remain armed across a change of SG mode.
             // Restart the link clock when its input clock returns.
             if (!s->index) for (unsigned k=0;k<2;k++) {
                 FP2LinkRx *rx=&sensor_rx[k];
-                timer_del(rx->edge);
+                // Leave an in-flight link end armed until its own
+                // receiver is stopped (or the next SG start re-arms it).
+                if (enable || rx->pending_edge!=0x10) timer_del(rx->edge);
                 if (enable && ((ldl_le_p(r+0x1504+0x400*k)>>14)&3)==1) {
                     rx->deadline=0;
                     rx->pending_edge=2;

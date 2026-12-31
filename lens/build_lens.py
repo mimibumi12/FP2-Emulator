@@ -25,6 +25,10 @@ MARKS = [stop[:3] for stop in STOPS if stop[0]!=200]
 PARKED = (31.6, 40.9)
 MIDDLE = 46.45
 LIP = 6.12
+# Transport is a mechanical stop beyond the optical range. Both sleeves
+# translate toward the mount as the printed white dot reaches the index.
+RETRACTED = [-PARKED[0], round(PARKED[1]-FRONT, 3), round(34.54-MIDDLE, 3)]
+FOCUS_GRIP = (28.18, 34.13)
 
 
 # Rectify the supplied close-up by 10.5 degrees. The collar spans ~393
@@ -120,8 +124,12 @@ def save():
         assert members <= parts.keys()
         joint = dict(name=name, children=[])
         if name=='FocusSelector': joint.update(extras=dict(afTravelMm=SELECTOR_TRAVEL,centreMm=TRACK_Z,mfZ=MF_Z,afZ=AF_Z))
-        if name=='ZoomRing': joint.update(extras=dict(zoomMarks=MARKS, scaleStops=STOPS, parkedAngle=-PARKED[0], parkedTravel=PARKED[1]-FRONT))
-        if name=='MiddleSleeve': joint.update(extras=dict(travelRatio=0.0,parkedTravel=34.54-MIDDLE))
+        if name=='ZoomRing':
+            joint.update(extras=dict(zoomMarks=MARKS, scaleStops=STOPS,
+                                     retractedPose=RETRACTED, parkedAngle=RETRACTED[0],
+                                     parkedTravel=RETRACTED[1]))
+        if name=='MiddleSleeve': joint.update(extras=dict(travelRatio=0.0,parkedTravel=RETRACTED[2]))
+        if name=='FocusRing': joint.update(extras=dict(gripRangeMm=FOCUS_GRIP))
         g['nodes'][0]['children'].append(len(g['nodes']))
         g['nodes'].append(joint)
         for member in members: joints[member] = joint
@@ -364,10 +372,10 @@ def lens_legend(im,x,y,w,h,ink,small):
              (598,15,612,4,632,4),(656,4,668,19,668,48),(668,96,644,113,607,102))
         pen.ellipse((614*scale,18*scale,650*scale,54*scale),fill=0)
         fill((689,103),(689,44),(677,44),(677,31),(689,31),(688,9,698,-3,724,2),
-             (724,15),(709,12,705,18,705,31),(723,31),(723,44),(705,44),(705,103))
+             (724,15),(709,12,705,18,705,31),(721,31),(721,44),(705,44),(705,103))
         fill((738,31),(738,15),(754,10),(754,31),(771,31),(771,44),(754,44),
              (754,79),(754,90,760,92,772,89),(772,102),(747,109,738,102,738,81),(738,44),
-             (725,44),(725,31))
+             (728,44),(728,31))
         for left,sign in [(791,1),(1042,-1)]:
             fill((left,20),(left+22*sign,20),(left+22*sign,31),(left+12*sign,31),
                  (left+12*sign,92),(left+22*sign,92),(left+22*sign,103),(left,103))
@@ -384,43 +392,80 @@ def lens_legend(im,x,y,w,h,ink,small):
              (1117,79,1119,83,1133,62),value=0)
         fill((1147,62),(1161,41,1163,45,1166,45),(1181,45,1181,79,1166,79),
              (1163,79,1161,83,1147,62),value=0)
-    mask=stamp.resize((round(w),round(h)),Image.Resampling.LANCZOS)
+    # Reduce ink spread before resampling, including flat cuts at the
+    # print extents. The small line needs more clearance at ft and [min.].
+    radius=6 if small else 3
+    src=np.pad(np.asarray(stamp),radius)
+    reduced=np.asarray(stamp).copy()
+    for i,j in ((1,0),(0,1),(-1,0),(0,-1),(1,1),(1,-1),(-1,1),(-1,-1)):
+        step=round(radius/np.hypot(i,j))
+        top,left=radius+i*step,radius+j*step
+        np.minimum(reduced,src[top:top+stamp.height,left:left+stamp.width],out=reduced)
+    mask=Image.fromarray(reduced).resize((round(w),round(h)),Image.Resampling.LANCZOS)
     im.paste(ink,(round(x-mask.width/2),round(y-mask.height/2)),mask)
 
 
 def badge():
-    # Trace one half of the printed S and invert it about the centre.
-    scale=200
-    w,h=7.86,5.08
-    im=Image.new('RGBA',(round(w*scale),round(h*scale)),(91,94,99,0))
-    d=ImageDraw.Draw(im)
-    d.rounded_rectangle((0,0,im.width-1,im.height-1),radius=68,fill=(91,94,99,255))
-    path=[(1.89,-.78)]
+    # Rectified 370 x 305 close-up. Only the silver ink has faces, so the
+    # entire cut-out exposes the original textured collar at every angle.
+    w,h,corner=7.86,5.08,.54
+    path=[(262,98)]
     def curve(b,c,end):
         a=path[-1]
-        for t in np.linspace(0,1,20)[1:]:
+        for t in np.linspace(0,1,17)[1:]:
             v=1-t
             path.append(tuple(v**3*j+3*t*v*v*k+3*t*t*v*l+t**3*m for j,k,l,m in zip(a,b,c,end)))
-    curve((1.89,-1.46),(1.67,-1.78),(1.01,-1.78))
-    path.append((-1.06,-1.78))
-    curve((-1.68,-1.78),(-1.92,-1.58),(-1.92,-1.00))
-    path.append((-1.92,-.62))
-    curve((-1.92,-.08),(-1.60,.14),(-1.02,.19))
-    path.append((1.00,.37))
-    curve((1.28,.39),(1.36,.46),(1.36,.70))
-    path.append((1.36,.90))
-    curve((1.36,1.14),(1.26,1.22),(.98,1.22))
-    path.append((-1.00,1.22))
-    curve((-1.27,1.22),(-1.33,1.13),(-1.33,.78))
-    points=path+[(-x,-y) for x,y in path]
-    d.polygon([((x+w/2-.10)*scale,(y+h/2)*scale) for x,y in points],fill=(16,18,21,255))
-    ink=mat('S | grey screen print',(255,255,255),.59,.53,
-            im.resize((768,496),Image.Resampling.LANCZOS))
-    g['materials'][ink]['alphaMode']='MASK'
-    a=radians(-29.8)
-    hw=w/(2*33.25)
-    lathe('Stationary collar',ink,[(33.268,8.15-h/2),(33.268,8.15+h/2)],64,(a-hw,a+hw),
-          uv=lambda t,r,z: ((t-a)/(2*hw)+.5,np.full_like(t,.5+(8.15-z)/h)))
+    # Sloping terminal, straight cap, tapered shoulder and diagonal waist.
+    curve((258,68),(249,45),(227,45))
+    path.append((117,45))
+    curve((101,45),(84,72),(84,95))
+    path.append((84,111))
+    curve((84,145),(98,161),(124,163.3))
+    path.append((219,173.6))
+    curve((230,175),(234,181),(234,194))
+    path.append((234,203))
+    curve((234,217),(229,223),(215,223))
+    path.append((127,223))
+    curve((114,223),(110,216),(110,204))
+    hole=np.array(path+[(345-x,302-y) for x,y in path],dtype=float)
+    # Centre the actual extremities in the unrolled band, independently
+    # of the perspective and asymmetric margins in the photo.
+    hole-=(hole.min(axis=0)+hole.max(axis=0))/2
+    hole*=np.array([w/370,-h/305])
+
+    # Slice in arc length at each contour vertex. Even in a close-up the
+    # film follows the barrel without a flat bridge across the opening.
+    x,y=hole.T
+    dx,dy=(np.roll(hole,-1,axis=0)-hole).T
+    fillet=w/2-corner+corner*np.sin(np.linspace(0,pi/2,17))
+    cuts=np.unique(np.r_[x,fillet,-fillet,np.linspace(-w/2,w/2,65)])
+    def half_height(u):
+        d=max(0,abs(u)-w/2+corner)
+        return h/2-corner+max(0,corner**2-d**2)**.5
+    verts=[]
+    faces=[]
+    for l,r in zip(cuts,cuts[1:]):
+        mid=(l+r)*.5
+        active=np.flatnonzero((x>mid)!=((x+dx)>mid))
+        edges=[(-half_height(l),-half_height(r))]
+        for i in active:
+            edges.append((y[i]+(l-x[i])*dy[i]/dx[i], y[i]+(r-x[i])*dy[i]/dx[i]))
+        edges.append((half_height(l),half_height(r)))
+        edges.sort(key=sum)
+        assert len(edges)%2==0
+        for (bl,br),(tl,tr) in zip(edges[::2],edges[1::2]):
+            n=len(verts)
+            verts.extend(((l,bl),(r,br),(l,tl),(r,tr)))
+            if tl-bl>1e-7: faces.append((n,n+1,n+2))
+            if tr-br>1e-7: faces.append((n+1,n+3,n+2))
+    u,v=np.array(verts).T
+    a=radians(-29.8)+u/33.25
+    normal=np.column_stack((-np.sin(a),np.cos(a),np.zeros_like(a)))
+    xyz=normal*33.268
+    xyz[:,2]=8.15+v
+    uv=np.column_stack((a/tau+.5,-xyz[:,2]/13.1))
+    ink=mat('S | grey screen print',(84,87,92),.56,.50,relief=.055)
+    parts['Stationary collar'][ink]=[(xyz,normal,uv,np.asarray(faces))]
 
 
 def graphic(name,r,lo,hi,print_fn,substrate,rough,relief,tile):
@@ -455,8 +500,8 @@ def zoom(p,t,d):
     d.ellipse((x-30,y-30,x+30,y+30),fill=(231,233,231))
 
 def fixed(p,t,d):
-    t('18-40',35.1,9.96,14.30,3.70,(229,229,225),'legend')
-    t('0.15m/0.49ft[min.]-∞',36.1,5.99,24.10,1.91,(225,226,224),'legend')
+    t('18-40',35.1,9.96,14.30,3.70,(222,223,220),'legend')
+    t('0.15m/0.49ft[min.]-∞',36.1,5.99,24.10,1.91,(217,218,216),'legend')
     d.rounded_rectangle((*p(-.555,14.21),*p(.555,4.25)),radius=2,fill=(224,225,222))
     # Letters share a baseline. The two short strokes are tied directly
     # to the rest positions of the white tab instead of font spacing.
@@ -497,82 +542,28 @@ sleeve=mat('Satin inner tube',(31,33,38),.376,.30,relief=.135)
 slide=mat('Satin outer tube',(30,31,35),.402,.26,relief=.16)
 band=mat('Fine anodized filter seat',(30,31,35),.345,.37,relief=.085)
 iris=mat('Iris graphite',(20,20,24),.395,.28)
-cell=mat('Lacquered black optical cell',(19,17,24),.24,.32)
-bevel=mat('Optical retaining chamfer',(43,39,52),.235,.47)
+cell=mat('Lacquered black optical cell',(15,14,20),.35,.61)
+bevel=mat('Optical retaining chamfer',(28,26,36),.32,.62)
 groove=mat('Matte baffle grooves',(36,36,43),.46,.17)
-coating=mat('Neutral protective glass',(62,59,81),.073,.61,alpha=.115)
-anti=mat('Violet back coat',(61,51,75),.11,.65,alpha=.205)
+# Transparent dielectric surfaces. The host's environment map supplies the
+# reflections, with the angular response encoded as glTF thin-film materials.
+g['extensionsUsed'].extend(['KHR_materials_ior','KHR_materials_iridescence','KHR_materials_specular'])
 
-def glints(central):
-    # Curved optical interfaces reflect small bands of light at different radii.
-    # Preserve depth through the glass; the pupil and seven blades sit behind it.
-    y,x=np.mgrid[-1:1:768j,-1:1:768j]
-    r=np.hypot(x,y)
-    a=np.arctan2(y,x)
-    def lobe(c,w):return np.exp(-((np.angle(np.exp(1j*(a-c))))/w)**4)
-    color=np.zeros(r.shape+(3,))+([16.,15.,19.] if central else [9.,6.,13.])
-    def add(mask,c):color[:]+=mask[...,None]*c
-    def ring(r0,width,c,angle,spread):
-        add(lobe(angle,spread)*np.exp(-((r-r0)/width)**2),c)
-    def box(cx,cy,width,height,tilt,c,curve=0):
-        u=(x-cx)*cos(tilt)+(y-cy)*sin(tilt)
-        v=(y-cy)*cos(tilt)-(x-cx)*sin(tilt)+curve*u*u
-        add(np.exp(-(u/width)**8-(v/height)**4),c)
-    if central:
-        ring(.61,.025,[29,19,42],-1.41,1.68)
-        ring(.95,.018,[110,125,129],-1.32,.68)
-        ring(.93,.008,[91,131,132],-1.32,.72)
-        ring(.42,.018,[79,68,53],1.92,.57)
-        box(-.39,.35,.10,.046,-.70,[118,145,114])
-        box(.20,.36,.12,.034,-.28,[62,46,72])
-        box(-.07,-.45,.12,.044,-.15,[79,65,45])
-        for i in range(16):
-            # Secondary reflections are kept off the entrance pupil.
-            ang=1.0+i*.325
-            box(.57*cos(ang),.57*sin(ang),.023+i%3*.012,.01,ang-.37,[54,64,56])
-        add(np.exp(-((r-.68)/.22)**2),[21,24,19])
-        for off,w,clr in [(0,.32,[76,141,125]),(.05,.30,[121,170,137]),(.12,.23,[138,169,101]),
-                          (.32,.20,[152,158,117]),(.39,.155,[181,193,140]),(.46,.14,[120,156,145])]:
-            box(.29-off*.57,-.7+off*.87,w,.016,.48,clr,-.29)
-        for i in range(11):
-            box(-.77+i*.045,-.26-i*.042,.024,.049,-.75,[88,93,81] if i%3 else [46,56,56])
-        for i in range(4):
-            box(-.05+i*.017,.7-i*.05,.19-.024*i,.011,.33,[113,115,84],.35)
-        for i in range(6):
-            ring(.47+i*.06,.011,[105,99,92],.30,.11)
-        ring(.86,.017,[76,104,119],2.94,.28)
-        ring(.94,.027,[68,72,101],-1.84,.24)
-        box(.13,-.10,.031,.035,.38,[91,81,77])
-        box(-.06,.11,.019,.014,.48,[151,144,123])
-        ring(.39,.022,[71,68,74],-2.12,.33)
-        ring(.72,.018,[91,88,61],1.78,.61)
-        ring(.61,.056,[48,59,58],-2.35,.75)
-        ring(.70,.014,[113,113,119],2.91,.23)
-        box(-.06,.23,.033,.012,.29,[161,115,98])
-        box(.31,.23,.015,.026,-.42,[81,105,131])
-        ring(.34,.013,[45,39,50],-1.63,1.15)
-    else:
-        for rr,amp in [(.935,1.3),(.848,.98),(.76,.88),(.672,.62),(.54,.45)]:
-            ring(rr,.009,np.array([57,56,84])*amp,-1.93,.84)
-            ring(rr-.014,.005,np.array([87,79,109])*amp,.95,.73)
-        for cx,cy,angle,w in [(-.60,-.61,-.1,.106),(-.8,-.28,.44,.066),(.69,.41,.91,.077),
-                              (-.15,.78,.23,.084),(.35,-.78,.49,.066)]:
-            for i in range(3):
-                box(cx+i*.009,cy+i*.022,w*.86**i,.0055,angle,[101,106,152],.29)
-        ring(.94,.007,[135,125,183],2.54,.48)
-        ring(.80,.008,[53,45,76],2.96,.72)
-        ring(.52,.047,[19,22,26],-1.11,.70)
-        ring(.89,.046,[53,47,76],.44,.076)
-        ring(.97,.023,[45,43,64],-1.04,.27)
-    paint=Image.fromarray(color.clip(0,255).astype('uint8'))
-    mid=mat('Green magenta rear reflection' if central else 'Front element',(255,255,255),
-            .088 if central else .075,.51,paint,alpha=.79 if central else .40)
-    d=g['materials'][mid]
-    d.update(emissiveFactor=[1.,1.,1.] if central else [.72,.72,.79],emissiveTexture=d['pbrMetallicRoughness']['baseColorTexture'])
-    return mid
+def coated_glass(name,tint,rough,opacity,ior,strength,film_ior,nm,spec):
+    index=mat(name,tint,rough,alpha=opacity)
+    g['materials'][index]['extensions']={
+        'KHR_materials_ior':dict(ior=ior),
+        'KHR_materials_specular':dict(specularColorFactor=spec),
+        'KHR_materials_iridescence':dict(iridescenceFactor=strength,
+            iridescenceIor=film_ior,iridescenceThicknessMinimum=nm,
+            iridescenceThicknessMaximum=nm)}
+    return index
 
-frontglass=glints(False)
-insideglass=glints(True)
+# Visual estimates for four air/glass interfaces at different depths.
+coating=coated_glass('Neutral protective glass',(25,33,47),.093,.083,1.48,.35,1.36,380,[.84,.91,1])
+anti=coated_glass('Violet back coat',(32,26,48),.084,.22,1.59,.90,1.32,263,[.88,.64,1])
+frontglass=coated_glass('Front element',(17,21,33),.068,.34,1.56,.92,1.28,492,[.57,.81,1])
+insideglass=coated_glass('Inner optical coating',(13,19,23),.067,.56,1.82,1,1.35,383,[.72,1,.86])
 
 # Barrel layout from the top and side images. Separate stepped contact rim,
 # packing, pebbled ID band, zoom skirt, zoom grip, satin land, and focus grip.
@@ -593,7 +584,7 @@ lathe('Zoom grip',polymer,[(33.39,25.08),(33.29,25.12),(33.19,25.14),(32.87,25.1
 lathe('Zoom shoulder',black,[(32.87,25.14),(33.04,25.19),(33.04,25.34),(32.87,25.34)])
 lathe('Focus',trim,[(31.9,25.35),(32.98,25.35),(33.15,25.39),(33.22,25.49),
  (33.28,25.85),(33.40,28.08),(33.43,28.18)])
-ribs('Focus flutes',flutes,28.18,34.13,33.43,33.89,150)
+ribs('Focus flutes',flutes,*FOCUS_GRIP,33.43,33.89,150)
 lathe('Focus',trim,[(33.43,34.13),(33.30,34.27),(33.12,34.36),(32.77,34.38),
  (32.61,34.35),(32.49,34.28),(32.44,34.11),(32.32,34.04),(31.83,34.04),
  (31.72,34.10),(31.61,34.16),(28.41,34.16),(28.21,34.11),(28.01,33.99)])
@@ -668,8 +659,16 @@ def cap(name,mid,r,z,sag,back=False):
     xyz=np.stack((x*radial,y*radial,np.broadcast_to(h,a.shape)),axis=2)
     d=2*sag*radial/(r*r)
     normals=unit(np.stack((x*d,y*d,np.ones_like(a)),axis=2))
-    uv = np.stack((.5+x*radial/(2*r),.5-y*radial/(2*r)),axis=2) if mid in (frontglass,insideglass) else None
-    strip(name,mid,xyz,uv,smooth=normals,flip=back)
+    strip(name,mid,xyz,smooth=normals,flip=back)
+    # Close the last 35-micron circle without coincident pole triangles.
+    # A visible pinhole otherwise lets the inspector background show through.
+    if not back:
+        ring=xyz[-1,:-1]
+        vertices=np.vstack((ring,[0.,0.,z+sag]))
+        vectors=np.vstack((normals[-1,:-1],[0.,0.,1.]))
+        ids=np.arange(len(ring))
+        faces=np.column_stack((ids,(ids+1)%len(ring),np.full_like(ids,len(ring))))
+        parts[name][mid].append((vertices,vectors,None,faces))
 
 
 # Optical stack is visual, not a ray-tracing prescription.
@@ -794,7 +793,8 @@ selector_surface('AF-MF slider',inner,[(4.25,2.39,.36,33.26),(4.28,2.36,.33,33.3
 selector_surface('AF-MF slider',keytop,[(4.31,2.33,.32,33.48),(4.25,2.29,.31,33.57),
                  (4.18,2.23,.30,33.65),(4.07,2.10,.28,33.69)],MF_Z,True)
 selector_surface('AF-MF slider',white,[(3.40,1.08,.36,33.697),(3.34,1.02,.33,33.714)],MF_Z,True)
-patch('Mount dot',red,78.35,4.68,[(2.11,2.09,1,33.26),(1.93,1.93,.93,33.41),(.1,.12,.035,33.49)])
+mount_dot=78.35
+patch('Mount dot',red,mount_dot,4.68,[(2.11,2.09,1,33.26),(1.93,1.93,.93,33.41),(.1,.12,.035,33.49)])
 
 
 # Rear mount. Index socket is cut through the annulus around the measured FP2 lock pin.
@@ -825,26 +825,34 @@ for i,(t,x,y,d) in enumerate(arcs):
     end=arcs[i+1][0] if i+1<len(arcs) else arcs[0][0]+tau
     lathe('Flange',silver,[(inside,0),(outer,0)],int(60*(end-t)),(t+half,end-half))
 lathe('Flange',silver,[(outer,0),(31,.18),(31,.55),(31.14,.63),(31.16,.70),(31,1.4),(30.82,1.53),(30,1.53)])
-lathe('Flange',nickel,[(24.04,-4.6),(inside,-4.48),(inside,0)])
+# The FP2 exterior STEP leaves no undercut behind its four mount lands.
+# Keep the entire lug swept radius below the 24.40 mm throat. The narrowed
+# root preserves visible lug relief; this is a visual fit, not a locking CAD.
+neck=23.20
+lathe('Flange',nickel,[(23.10,-4.60),(neck,-4.48),(neck,-1.93),
+ (23.24,-1.82),(23.87,-1.37),(inside,-1.12),(inside,0)])
 lathe('Seal',black,[(31.15,.71),(31.47,.91),(31.53,1.15),(31.47,1.36),(31,1.5)])
+# The body pin is 130 degrees from +Y in the local lens frame. These
+# four entry sectors are measured from +X before the clockwise turn.
+entry=130.-mount_dot
+section=[(neck,-4.28),(24.06,-4.28),(24.29,-4.05),
+         (24.29,-2.31),(24.08,-2.11),(neck,-2.11)]
 for x,y in [(12,45),(111,143),(192,224),(282,315)]:
-    arc=(radians(x-90),radians(y-90))
-    lathe('Bayonet',silver,[(24.15,-4.28),(25.18,-4.28),(25.52,-4.05),(25.52,-2.31),
-      (25.25,-2.11),(24.15,-2.11)],27,arc)
+    arc=(radians(x-90-entry),radians(y-90-entry))
+    lathe('Bayonet',silver,section,27,arc)
     for end,flip in [(arc[0],False),(arc[1],True)]:
-        section=[(24.15,-4.28),(25.18,-4.28),(25.52,-4.05),(25.52,-2.31),(25.25,-2.11),(24.15,-2.11)]
         wall=np.array([[-sin(end)*q,cos(end)*q,z] for q,z in section])
         # End faces split at the two chamfers.
         side=np.array([wall[[0,1,2]],wall[[5,4,3]]])
         strip('Bayonet',nickel,side,flip=flip)
-lathe('Rear flange',silver,[(22.8,-4.6),(23.15,-4.6),(23.18,-4.55),(23.27,-4.55),
- (23.31,-4.6),(23.68,-4.6),(23.71,-4.55),(23.83,-4.55),(23.86,-4.6),(24.04,-4.6)])
+lathe('Rear flange',silver,[(22.8,-4.6),(22.90,-4.6),(22.93,-4.56),
+ (22.96,-4.56),(22.99,-4.6),(23.10,-4.6)])
 lathe('Rear baffle',black,[(22.8,-4.6),(22.8,-4.18),(19.97,-4.18),(19.97,-4.34),(17.8,-4.34),
  (17.8,-3.85),(16.4,-3.85),(16.4,-3.28),(15.6,-3.28),(15.6,-2.73),(14.8,-2.73),(14.8,-2.1),
  (14,-2.1),(14,-1.55),(13.3,-1.55),(13.3,-.96),(12.5,-.96),(12.5,1.2),(9.01,1.2)],flip=True)
 for i in range(10):
     patch('Contacts',gold,61.65+6.3*i,21.25,[(1.5,2.13,.22,-4.18),(1.43,2.03,.2,-4.25),(.16,.17,.04,-4.25)])
-cap('Rear optic',mat('Rear coating',(17,34,34),.13,.47,alpha=.67),12.49,.97,-1.1,True)
+cap('Rear optic',coated_glass('Rear coating',(18,29,29),.105,.57,1.59,.73,1.36,410,[.76,1,.88]),12.49,.97,-1.1,True)
 for angle in [30,148,226,318]:
     centre=local_point(angle,18.72)
     lathe('Retainer screws',inner,[(.038,-4.48),(.79,-4.48),(.86,-4.41),(.86,-4.34)],28,center=centre)

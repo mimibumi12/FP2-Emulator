@@ -222,6 +222,8 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
         if studio:
             studio_initrd(segments, use_cache=not system)
         env['FP2_LIVE']='1'
+        if studio and os.getenv('FP2_AF_TRACE')=='1':
+            env['FP2_AF_TRACE']='1'
         if studio and hasattr(live,'rtc_file'):
             env['FP2_RTC_FILE']=live.rtc_file
         if not studio:env['FP2_KEY_TRACE']='1'
@@ -376,10 +378,15 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
                 cmd+=['-trace','enable='+('gicv3_'+event if not event.startswith('gic') else event)]
         # A log file avoids guest stalls when monitor output exceeds pipe capacity.
         lens = nullcontext(())
+        if studio:
+            (temp/'shutter.half').write_bytes(bytes(1))
         if studio and (package := os.getenv('FP2_SR1840')):
             from lens_device import connected
             (temp/'lens.controls').write_bytes(bytes([int(os.getenv('FP2_ZOOM','0')),
-                                                      int(os.getenv('FP2_LENS_AF','0'))]))
+                                                      int(os.getenv('FP2_LENS_AF','0')),
+                                                      int(os.getenv('FP2_RETRACTED','0')),
+                                                      int(os.getenv('FP2_MOUNTED','1'))]) +
+                                               int(os.getenv('FP2_FOCUS_RING','0')).to_bytes(8,'big',signed=True))
             lens = connected(temp,env,package)
         with lens as lens_fds, desktop_panel(temp,live) as viewer, companion(temp,record,limit,rx_image) as rx, (temp/'monitor.log').open('wb') as monitor, subprocess.Popen(
                               cmd,cwd=temp,env=env,stdin=subprocess.PIPE,stdout=monitor,pass_fds=lens_fds,

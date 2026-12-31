@@ -4,6 +4,7 @@ static FP2Bank *r2y_bank;
 static qemu_irq r2y_lines[2];
 static const unsigned r2y_status[]={12,0x8014,0x9044,0x9314};
 static unsigned r2y_events;
+static QEMUTimer *live_r2y;
 // Stock 1002 live view uses pipe 1 (base 0x16380000). Publish the
 // active hardware parameters together, without using a COLOR menu index.
 static void r2y_profile(const uint8_t *r)
@@ -77,6 +78,14 @@ static bool r2y_write(FP2Bank *bank, hwaddr offset, uint64_t value, unsigned siz
 {
     if (bank!=r2y_bank || size!=4) return false;
     unsigned reg=offset&0x7ffff;
+    if (offset==0x88004 && getenv("FP2_LIVE")) {
+        stl_le_p(bank->bytes+offset,value);
+        if (value==0x11)
+            timer_mod(live_r2y,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+800000);
+        else timer_del(live_r2y);
+        return true;
+    }
+
     for(unsigned i=0;i<ARRAY_SIZE(r2y_status);i++) {
         unsigned status=r2y_status[i];
         if (reg!=status && reg!=status-4) continue;
@@ -88,9 +97,24 @@ static bool r2y_write(FP2Bank *bank, hwaddr offset, uint64_t value, unsigned siz
     }
     return false;
 }
+
+// 1002 +c7a94 starts AKICK after +caeec arms the downstream scaler.
+// Finish this job even when the sensor stops for a change of AF mode.
+// IRQ178 bits 0 and 5 at +9044 feed the two LV_POST events (+345050,
+// +345020). An SG edge alone cannot complete this one-shot transaction.
+static void live_r2y_done(void *opaque)
+{
+    uint8_t *r=r2y_bank->bytes+0x80000;
+    if (ldl_le_p(r+0x8004)!=0x11 || (ldl_le_p(r)&0x300)!=0x100) return;
+    r2y_update(1,true);
+    if (rsz_bank && ldl_le_p(rsz_bank->bytes+0x21004)==0x601)
+        timer_mod(rsz_timer[0],qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+1000000);
+}
+
 static void r2y_init(DeviceState *ic,FP2Bank *bank)
 {
     r2y_bank=bank;
     for(int i=0;i<2;i++)
         r2y_lines[i]=qdev_get_gpio_in(ic,177+i-32);
+    live_r2y=timer_new_ns(QEMU_CLOCK_VIRTUAL,live_r2y_done,NULL);
 }

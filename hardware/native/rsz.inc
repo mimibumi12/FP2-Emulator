@@ -157,7 +157,11 @@ static bool rsz_write(FP2Bank *bank,hwaddr offset,uint64_t value,unsigned size)
         unsigned command=value&3;
         if (input) {
             unsigned ch=(offset-0x21000)>>8;
-            if (command==1 && (value&0x1f00)) {
+            // Streamed LV_POST route: both outputs wait for the
+            // upstream AKICK instead of racing its configuration.
+            if (ch==0 && value==0x601 && getenv("FP2_LIVE")) {
+                timer_del(rsz_timer[ch]);
+            } else if (command==1 && (value&0x1f00)) {
                 // Estimated latency. Playback pixels are committed before the IRQ.
                 timer_mod(rsz_timer[ch],qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+1000000);
             } else timer_del(rsz_timer[ch]);

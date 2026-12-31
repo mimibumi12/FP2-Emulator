@@ -41,7 +41,9 @@ def run(home, export):
                 time.sleep(.065)
             raise AssertionError((state,hashlib.sha256(api('frame')).hexdigest()[:12]))
 
-        wait(lambda s:s.get('live') and s.get('focal10')==180 and s.get('lensAF') is False,45)
+        wait(lambda s:s.get('live') and s.get('focal10')==180 and s.get('lensAF') is True,45)
+        api('lens/af',b'0')
+        wait(lambda s:s.get('lensAF') is False)
         for name,value in [('zoom',b'237'),('zoom',b'-1'),('zoom',b'1.0'),('af',b'2')]:
             try:
                 api('lens/'+name,value)
@@ -49,7 +51,7 @@ def run(home, export):
                 assert e.code==400,e
             else:
                 raise AssertionError('Invalid control accepted')
-        # S mode at 1/15 s avoids a 30 s integration on a dark virtual sensor.
+        # Hold the shutter time fixed at 1/15 s for the zoom and AF comparison.
         for key in 'mdollo':
             time.sleep(.8)
             previous=hashlib.sha256(api('frame')).digest()

@@ -2,6 +2,7 @@
 from contextlib import nullcontext, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import fcntl
+import struct
 import re
 import tempfile
 import json
@@ -39,6 +40,26 @@ TYPES = {
     '.glb': 'model/gltf-binary', '.hdr': 'application/octet-stream',
     '.wasm': 'application/wasm', '.wav': 'audio/wav',
 }
+
+
+def speaker_bank():
+    """Read only the seven 1.01 AudioSE samples from the verified local BIN."""
+    from firmware_bin import BASE, ORIGINAL, NAME, read_region
+    app=memoryview(read_region(ORIGINAL/NAME,BASE.image))[BASE.app_start:BASE.app_end]
+    # +29ef30 stores the sample count and 4-byte stride; PCM is in
+    # the high halfword of each mono I2S source word. +298ae0 indexes
+    # a 25-entry gain table per class; all four tables match in 1.01.
+    sizes=(6755,3650,3105,3600,6000,5232,5232)
+    sources=struct.unpack_from('<7Q',app,0x29f068)
+    out=bytearray(app[0xc6cf70:0xc6cf70+50])
+    out.extend(struct.pack('<7H',*sizes))
+    for source,count in zip(sources,sizes):
+        start=source-0x4d3000000
+        end=start+count*4
+        if start<0xc6d740 or end>0xc8e3d8:
+            raise ValueError('Invalid AudioSE range')
+        out.extend(app[start:end].cast('H')[1::2].tobytes())
+    return bytes(out)
 
 
 def run_worker(profile=None, media_root=None):
@@ -221,7 +242,12 @@ class Session:
         self.lens_package = self.lens = None
         self.zoom_index = 0
         self.lens_rest = None
-        self.lens_af = False
+        # Physical selector at first attachment. Preserve manual changes
+        # across power cycles and remounts; the firmware handles half-press.
+        self.lens_af = True
+        self.lens_mounted = True
+        self.lens_retracted = False
+        self.focus_ring = 0
         self.sd_stage = None
         self.update_bin = Path(update_bin).resolve() if update_bin else None
         self.system_disk = Path(system_disk).resolve() if system_disk else None
@@ -270,6 +296,8 @@ class Session:
         self.sd_exchange = True
         self.store = self.profile/'Firmware' if self.profile else None
         self.boot_deadline = None
+        self.speaker_boot=0
+        self.speaker_last=None
         self.worker = self.screen = self.stamp = self.pixels = None
         # Desktop sessions start with a reference chart. Raw diagnostic
         # sessions retain the black reference used by scanout hash tests.
@@ -376,12 +404,17 @@ class Session:
             self.new_photos = False
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith(('FP2_', 'RX_', 'QEMU_', 'DYLD_', 'PYTHON'))}
+            if os.getenv('FP2_AF_TRACE')=='1':
+                env['FP2_AF_TRACE']='1'
             if os.environ.get('FP2_STUDIO_BIN'):
                 env['FP2_STUDIO_BIN'] = '1'
             if self.lens_package and self.lens_package.is_file() and self.firmware=='builtin':
                 env['FP2_SR1840'] = str(self.lens_package)
                 env['FP2_ZOOM'] = str(self.zoom_index)
                 env['FP2_LENS_AF'] = str(int(self.lens_af))
+                env['FP2_RETRACTED'] = str(int(self.lens_retracted))
+                env['FP2_MOUNTED'] = str(int(self.lens_mounted))
+                env['FP2_FOCUS_RING'] = str(self.focus_ring)
             else:
                 self.lens = None
             env['FP2_USB_PORTS']=str(self.usb_ports)
@@ -569,44 +602,65 @@ class Session:
                 pass
         return None
 
-    def lens_control(self, ring, value):
+    def _publish_lens(self):
+        target = self.screen.with_name('lens.controls')
+        staged = target.with_suffix('.next')
+        staged.write_bytes(bytes([self.zoom_index,self.lens_af,self.lens_retracted,self.lens_mounted])
+                           + self.focus_ring.to_bytes(8,'big',signed=True))
+        staged.replace(target)
+
+    def lens_control(self, control, value):
         with self.lock:
             self._refresh()
             if not self.lens or self.closed:
                 raise CardError('没有安装镜头。')
-            zoom = value if ring else self.zoom_index
-            af = self.lens_af if ring else bool(value)
+            if control=='mount':
+                self.lens_mounted=bool(value)
+            elif not self.lens_mounted:
+                raise CardError('请先装上镜头。')
+            elif control=='af':
+                self.lens_af=bool(value)
+            elif control=='retract':
+                if self.lens_retracted!=bool(value):
+                    self.zoom_index=0
+                    self.lens_retracted=bool(value)
+            elif self.lens_retracted:
+                raise CardError('请先展开镜头。')
+            elif control=='zoom':
+                self.zoom_index=value
+            elif control=='focus':
+                if self.off or not self.screen:
+                    raise CardError('请先开机。')
+                self.focus_ring+=value
             if self.screen:
-                target = self.screen.with_name('lens.controls')
-                staged = target.with_suffix('.next')
-                staged.write_bytes(bytes([zoom,af]))
-                staged.replace(target)
+                self._publish_lens()
                 if not self.off:
                     self.worker.stdin.write(b'!')
-            self.zoom_index, self.lens_af = zoom, af
 
     def lens_info(self):
         with self.lock:
             if not self.lens:
                 return {}
-            if not self.screen or self.off:
-                # A mechanical ring moves even without power. Use the same
-                # lens code as the sensor to evaluate its nominal position.
-                from sr1840 import zoom_at_index
-                if not self.lens_rest or self.lens_rest[0]!=self.zoom_index:
-                    try:
-                        focal=zoom_at_index(self.zoom_index,self.lens_package)
-                    except (OSError,ValueError,RuntimeError):
-                        return dict(lens=self.lens)
-                    self.lens_rest=(self.zoom_index,focal)
-                return dict(lens=self.lens, zoomIndex=self.zoom_index,
-                            focal10=self.lens_rest[1],lensAF=self.lens_af)
-            try:
-                sample = self.screen.with_name('lens.state').read_bytes()
-            except FileNotFoundError:
-                return dict(lens=self.lens)
-            return dict(lens=self.lens, zoomIndex=sample[0],lensAF=bool(sample[1]),
-                        focal10=int.from_bytes(sample[2:4],'big'))
+            info=dict(lens=self.lens,lensMounted=self.lens_mounted,lensRetracted=self.lens_retracted,
+                      focusRing=self.focus_ring,zoomTarget=self.zoom_index,zoomIndex=self.zoom_index,lensAF=self.lens_af)
+            if self.screen and not self.off and self.lens_mounted and not self.lens_retracted:
+                try:
+                    sample=self.screen.with_name('lens.state').read_bytes()
+                except FileNotFoundError:
+                    sample=b''
+                # Keep the powered reading paired with its sampled index.
+                # Re-running a separate MCU for every pending drag sample
+                # while holding the panel lock would block subsequent input.
+                if len(sample)==10:
+                    focal=int.from_bytes(sample[2:4],'big')
+                    if 180<=focal<=400:
+                        return dict(info,zoomIndex=sample[0],focal10=focal,focusPosition=int.from_bytes(sample[4:6],'big'),
+                                    focusDistanceMm=int.from_bytes(sample[6:10],'big'))
+            # Mechanical state is available before the first powered sample.
+            from sr1840 import zoom_at_index
+            if not self.lens_rest or self.lens_rest[0]!=self.zoom_index:
+                self.lens_rest=(self.zoom_index,zoom_at_index(self.zoom_index,self.lens_package))
+            return dict(info,focal10=self.lens_rest[1])
 
     def _usb_reader(self):
         if (not (self.usb_ports&1) or self.off or self.closed or not self.battery_present
@@ -832,6 +886,15 @@ class Session:
         if self.source!='black' and self.rendered!=target and not self.closed:
             job=self.render.submit(studio_image.prepare,self.original,profile,True)
             self.pending=(job,self.screen,target,self.original)
+            job.add_done_callback(self._scene_ready)
+
+    def _scene_ready(self, job):
+        # Supply the first exposure as soon as its input is ready. Without
+        # this the meter samples black until another HTTP request arrives.
+        with self.lock:
+            if (not self.closed and not self.off and self.screen and self.pending
+                    and self.pending[0] is job and not job.cancelled()):
+                self._scene_tick()
 
     def _refresh(self):
         p = self.worker
@@ -852,6 +915,8 @@ class Session:
                     self.submitted=self.photo_step=0
                     return
                 self.screen = Path(folder) / 'panel.bgra'
+                self.speaker_boot+=1
+                self.speaker_last=None
                 self.usb_stale=None
                 # A cable can move while the worker prepares its boot image.
                 try:
@@ -864,10 +929,7 @@ class Session:
                     return
                 self.lens = 'S-R1840' if (Path(folder)/'lens.active').is_file() else None
                 if self.lens:
-                    controls=self.screen.with_name('lens.controls')
-                    staged=controls.with_suffix('.next')
-                    staged.write_bytes(bytes([self.zoom_index,self.lens_af]))
-                    staged.replace(controls)
+                    self._publish_lens()
                 if self.system_disk and (self.system_disk/'emmc.img').exists():
                     from update_media import installed_build
                     self.firmware_version=installed_build(self.system_disk)+('' if self.camera_disk else ' · SD 升级实验')
@@ -900,6 +962,19 @@ class Session:
     def state(self, after=None):
         return self.display(after)[0]
 
+    def speaker_state(self):
+        if not self.screen or self.off:
+            return None
+        try:
+            with self.screen.with_name('speaker.state').open('rb') as f:
+                data=f.read(23)
+        except OSError:
+            return None
+        if len(data)!=22:
+            return None
+        serial,rec=struct.unpack_from('<IB',data)
+        return dict(boot=self.speaker_boot,serial=serial,rec=rec,events=list(data[5:21])), bool(data[21])
+
     def display(self, after=None):
         # Wait outside the lock so a new frame, key or power request cannot
         # be blocked by an idle browser. Never count a temporary partial file.
@@ -926,7 +1001,12 @@ class Session:
                 info['firmware']=self.firmware
                 info['firmwareVersion']=self.firmware_version
                 info.update(self.scene_info())
-                if after != info['frame'] or time.monotonic() >= deadline:
+                speaker=self.speaker_state()
+                if after != info['frame'] or speaker!=self.speaker_last or time.monotonic() >= deadline:
+                    if speaker:
+                        info['speaker'],info['recNotify']=speaker
+                    if after is not None:
+                        self.speaker_last=speaker
                     if self.screen and not self.warning:
                         try:
                             self.warning = self.screen.with_name('storage.warning').read_text()
@@ -1168,17 +1248,38 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return self.reply(403)
-        if self.path in ('/api/lens/zoom','/api/lens/af'):
-            ring = self.path.endswith('/zoom')
+        if self.path=='/api/shutter':
+            if (self.headers.get_content_type()!='text/plain' or self.headers.get('Transfer-Encoding')
+                    or self.headers.get_all('Content-Length')!=['1']):
+                return self.reply(400)
+            level=self.rfile.read(1)
+            if level not in (b'0',b'1'):
+                return self.reply(400)
+            session=self.server.session
+            with session.lock:
+                if not session.native_sd or not session.screen or session.closed or session.off:
+                    return self.reply(409)
+                try:
+                    with session.screen.with_name('shutter.half').open('r+b') as contact:
+                        contact.write(bytes([int(level)]))
+                    session.worker.stdin.write(b'!')
+                except OSError:
+                    return self.reply(503)
+            return self.reply(204)
+        if self.path in ('/api/lens/zoom','/api/lens/af','/api/lens/retract','/api/lens/mount','/api/lens/focus'):
+            control = self.path.rsplit('/',1)[1]
             lengths = self.headers.get_all('Content-Length', [])
             if (self.headers.get_content_type()!='text/plain' or self.headers.get('Transfer-Encoding')
-                    or len(lengths)!=1 or lengths[0] not in ('1','2','3')):
+                    or len(lengths)!=1 or lengths[0] not in ('1','2','3','4')):
                 return self.reply(400)
             raw = self.rfile.read(int(lengths[0]))
-            if not re.fullmatch(rb'0|[1-9][0-9]{0,2}',raw) or int(raw)>(236 if ring else 1):
+            if control=='focus':
+                if not re.fullmatch(rb'-?[1-9][0-9]{0,2}',raw) or abs(int(raw))>127:
+                    return self.reply(400)
+            elif not re.fullmatch(rb'0|[1-9][0-9]{0,2}',raw) or int(raw)>(236 if control=='zoom' else 1):
                 return self.reply(400)
             try:
-                self.server.session.lens_control(ring,int(raw))
+                self.server.session.lens_control(control,int(raw))
                 return self.reply(204)
             except CardError as error:
                 return self.reply(409,{'error':str(error)})
@@ -1320,6 +1421,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return self.reply(403)
         path = self.path.partition('?')[0]
+        if path=='/api/speaker-bank':
+            try:
+                data=speaker_bank()
+            except (OSError,ValueError):
+                return self.reply(404)
+            return self.reply(200,data)
         if path == '/api/firmware':
             try:
                 return self.reply(200, self.server.session.firmware_list())
@@ -1359,6 +1466,7 @@ class Handler(BaseHTTPRequestHandler):
             after = int(value) if value.isdecimal() and len(value)<=16 else None
             info, pixels = self.server.session.display(after)
             info.update(self.server.session.lens_info())
+            info['halfContact']=self.server.session.native_sd
             if path == '/api/display' and pixels is not None:
                 # Metadata and pixels come from the same locked snapshot.
                 return self.reply(200, pixels, display=info)

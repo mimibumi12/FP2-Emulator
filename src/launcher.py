@@ -29,6 +29,14 @@ def main():
     local = sys.argv[1:] == ['--local-studio'] and not lab and not STUDIO_140
     if local:
         server.session.lens_package = Path(__file__).resolve().parents[1]/'.local/原厂资料/S-R1840V020.zip'
+        if server.session.lens_package.is_file():
+            from sr1840 import zoom_at_index
+            try:
+                server.session.lens_rest=(0,zoom_at_index(0,server.session.lens_package))
+                server.session.lens='S-R1840'
+            except (OSError,ValueError,RuntimeError):
+                server.session.lens_package=None
+                server.session.warning='无法读取松下 18–40 固件。'
     if STUDIO_140 or local:
         session=server.session
         session.camera_disk=profile/'Native3290'/'System'

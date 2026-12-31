@@ -3,6 +3,7 @@
 #include "hw/sd/sd.h"
 #include "mailbox.inc"
 #include "wire.inc"
+#include "af_trace.inc"
 
 static QEMUTimer *arm_poll;
 static qemu_irq transfer_irq, ready_irq, rx_event_irq;
@@ -105,12 +106,37 @@ static uint16_t virtual_keys;
 static unsigned next_key;
 static uint8_t front_dial, rear_dial;
 static int mode_switch=-1;
-static int key_fd=-1, ack_fd=-1;
+static int key_fd=-1, ack_fd=-1, half_fd=-1;
 static bool studio_ready;
 static int64_t input_due, scanout_at, settle_ns;
 static int64_t repeat_due;
 static uint32_t button_mask;
 static int64_t press_end, fast_due;
+
+// The live shutter's first detent is a level, independent of the button
+// queue. Like a queued 'h', a short press spans 115 ms of virtual time.
+// A full press closes both contacts even if the pointer was released
+// before the queued 's' reached the board.
+static bool af_switch,half_pressed;
+static uint16_t shutter_contacts(uint16_t pins)
+{
+    const uint16_t half=1u<<9, full=1u<<10;
+    static int64_t release_at;
+    if (pins & full) pins|=half;
+    if (half_fd<0) return pins;
+
+    uint8_t sample[2];
+    bool down=pread(half_fd,sample,sizeof(sample),0)==1 && sample[0]==1;
+    if (down && !half_pressed)
+        release_at=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+115000000;
+    half_pressed=down;
+    if (half_pressed || (release_at && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)<release_at))
+        pins|=half;
+    else
+        release_at=0;
+    if (unlikely(af_trace!=NULL)) af_trace_contacts(pins);
+    return pins;
+}
 
 // 1.01 exposes separate debounced and last-dispatched states. Release
 // after debounce and allow both state machines to reset before the next
@@ -217,6 +243,8 @@ static void slot_scan(void)
     }
 }
 
+#include "beep.inc"
+
 static void key_event(void *opaque)
 {
     int64_t now=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -225,6 +253,7 @@ static void key_event(void *opaque)
         return;
     }
     if (key_fd>=0) settings_tick();
+    speaker_publish();
     if (slot_bus) slot_scan();
     qr_tick(now);
     if (ack_fd>=0) check_viewfinder(now);
@@ -336,7 +365,11 @@ static void key_event(void *opaque)
             button_mask=masks[n];
             press_end=now+115000000;
         }
-        int64_t hold=button_mask?30000000:115000000;
+        // A stand-alone full press closes both detents at once. Give a
+        // fresh AF sweep two switch intervals. A staged press and MF
+        // retain the usual pulse. No polling for a successful lock.
+        int64_t full_ns=af_switch && !half_pressed ? 840000000 : 420000000;
+        int64_t hold=button_mask?30000000:pin=='a'?full_ns:115000000;
         timer_mod(key_timer,now+(ack_fd>=0?hold:135000000));
     }
     fprintf(stderr,"BUTTON %" PRId64 " %04x\n",now,(unsigned)virtual_keys);
@@ -456,7 +489,7 @@ static uint64_t fp_bank_read(void *opaque,hwaddr offset,unsigned size)
             samples++;
             if (samples==1 || samples%1500==0)
                 fprintf(stderr,"KEY_SAMPLES %" PRIu64 " %" PRId64 "\n",samples,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-            return 0xffff & ~virtual_keys;
+            return 0xffff & ~shutter_contacts(virtual_keys);
         }
         if (offset==0x5c) return ldl_le_p(bank->bytes+offset)|2;
     }
@@ -601,8 +634,8 @@ static void emmc_phy_write(FP2Bank *bank, uint32_t word)
 // The virtual input is silent unless a test signal is selected. Never
 // open the host microphone or merge the samples with host-encoded movies.
 static FP2Bank *audio_dmac, *audio_input;
-static qemu_irq audio_irq[2];
-static QEMUTimer *audio_timer[2];
+static qemu_irq audio_irq[4];
+static QEMUTimer *audio_timer[4];
 
 static void audio_irq_update(unsigned lane, uint32_t control)
 {
@@ -652,8 +685,14 @@ static void audio_tick(void *opaque)
     unsigned lane=GPOINTER_TO_UINT(opaque);
     uint8_t *r=audio_dmac->bytes+0x20140+32*lane;
     uint32_t cmd=ldl_le_p(r);
-    if (!(cmd & 0x80000000u) || ldl_le_p(r+16)!=0xe201038) return;
-    audio_capture(lane,r);
+    if (!(cmd & 0x80000000u)) return;
+    if (lane<2) {
+        if (ldl_le_p(r+16)!=0xe201038) return;
+        audio_capture(lane,r);
+    } else {
+        if (ldl_le_p(r+24)!=0xe20203c) return;
+        speaker_block(r);
+    }
     uint32_t control=(ldl_le_p(r+4)&~0x70000u)|0x50000u;
     stl_le_p(r,cmd&0x7fffffff);
     stl_le_p(r+4,control);
@@ -671,6 +710,7 @@ static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned siz
         if (!status) qemu_irq_lower(slot_irq);
         return;
     }
+    if (bank->base==0xf000000) sensor_serial(offset,value);
     if (bank==exposure_pwm && offset==0x1c && size==4) {
         exposure_write(value);
         return;
@@ -780,15 +820,23 @@ static void fp_bank_write(void *opaque,hwaddr offset,uint64_t value,unsigned siz
     if (bank==lm.bank && size==4 && offset==0x128) lm.fresh=true;
     if (bank==lm.bank && size==4 && offset==0x130) lm_control(value);
     if (bank==vip && size==4) vip_write(offset,value);
-    if (bank==audio_dmac && size==4 && offset>=0x20140 && offset<0x20180) {
+    if (bank==audio_dmac && size==4 && offset>=0x20140 && offset<0x201c0) {
         unsigned lane=(offset-0x20140)/32;
         if ((offset&31)==4) audio_irq_update(lane,value);
         if (!(offset&31)) {
             timer_del(audio_timer[lane]);
-            if ((value&0x80000000u) && ldl_le_p(bank->bytes+offset+16)==0xe201038) {
-                // EB starts one (count+1) sample period at nominal 48 kHz.
-                uint64_t ns=((value&0xffff)+1)*1000000000ULL/48000;
-                timer_mod(audio_timer[lane],qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)+ns);
+            // +2a7200 arms both playback channels before starting I2S.
+            // They share the output stream, unlike the stereo input pair.
+            const uint8_t *r=bank->bytes+offset;
+            bool fifo=lane<2 ? ldl_le_p(r+16)==0xe201038 : ldl_le_p(r+24)==0xe20203c;
+            if ((value&0x80000000u) && fifo) {
+                int64_t now=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+                int64_t ns=((value&0xffff)+1)*1000000000ULL/48000;
+                if (lane>=2) {
+                    now=MAX(now,speaker_end);
+                    speaker_end=now+ns;
+                }
+                timer_mod(audio_timer[lane],now+ns);
             }
         }
     }
@@ -951,6 +999,7 @@ static void fp_devices(DeviceState *ic)
             stl_le_p(aux->bytes+12,0x310);
             if (getenv("FP2_DCE")) {
                 dce_global=aux;
+                dce_work[4]=timer_new_ns(QEMU_CLOCK_VIRTUAL,dce_edge,GUINT_TO_POINTER(4));
                 dce_line=qdev_get_gpio_in(ic,149-32);
                 fp_bank("ipu-config",0x1ec00000,0x10000);
             }
@@ -1018,7 +1067,7 @@ static void fp_devices(DeviceState *ic)
             FP2Bank *dma=fp_bank("peri-dma",0xe100000,0x40000);
             if (getenv("FP2_PIPE")) {
                 audio_dmac=dma;
-                for (unsigned i=0;i<2;i++) {
+                for (unsigned i=0;i<4;i++) {
                     audio_irq[i]=qdev_get_gpio_in(ic,315+i-32);
                     audio_timer[i]=timer_new_ns(QEMU_CLOCK_VIRTUAL,audio_tick,GUINT_TO_POINTER(i));
                 }
@@ -1029,9 +1078,11 @@ static void fp_devices(DeviceState *ic)
             pmc_adc=adc;
             key_seq=getenv("FP2_KEYS");
             if (getenv("FP2_LIVE")) {
+                af_trace_init();
                 key_fd=open("input",O_RDONLY|O_NOFOLLOW);
                 if (key_fd<0) exit(2);
                 ack_fd=open("studio.ack",O_WRONLY|O_NOFOLLOW);
+                half_fd=open("shutter.half",O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
             }
             if (key_fd>=0 || (key_seq && *key_seq)) {
                 key_timer=timer_new_ns(QEMU_CLOCK_VIRTUAL,key_event,NULL);
