@@ -94,6 +94,27 @@ class StudioStorage(unittest.TestCase):
                 chosen['bootargs'] = chosen['bootargs'].replace(b'30121607',str(len(parts[3])).encode())
                 self.assertEqual(firmware.dtb(parts[4]),expected)
 
+    def test_updated_initramfs_uses_disk_bytes(self):
+        import gzip
+        original=firmware.parts('1002')
+        data=b'070701'+bytes(120000)
+        archive=gzip.compress(data,mtime=0)
+        parts=list(original)
+        parts[3]=archive+bytes(13)
+        parts[4]=parts[4].replace(b'30121607',b'%08d'%len(archive))
+        diagnose.studio_initrd(parts)
+        self.assertEqual(parts[3],data)
+        chosen=firmware.dtb(parts[4])['/chosen']
+        self.assertEqual(chosen['linux,initrd-end'],struct.pack('>Q',0x4e1010000+len(data)))
+        self.assertIn(b'initrd=0x4E1010000,120006 ',chosen['bootargs'])
+        for payload in (b'070701raw',archive[:-10],archive+archive):
+            parts=list(original)
+            parts[3]=payload
+            parts[4]=parts[4].replace(b'30121607',b'%08d'%len(payload))
+            before=list(parts)
+            diagnose.studio_initrd(parts)
+            self.assertEqual(parts,before)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -95,7 +95,7 @@ change(root/'src/qr_image.py',T/'qr_image.py',[("Path(__file__).resolve().parent
 change(root/'src/studio_card.py',T/'studio_card.py',[
  ("shutil.which('ffmpeg',path='/opt/homebrew/bin:/usr/local/bin:/usr/bin')","str(Path(__file__).resolve().parents[2]/'MacOS/ffmpeg')"),
  ("'libx264','-tune','zerolatency','-threads','2','-preset','ultrafast','-crf','18'","'h264_videotoolbox','-allow_sw','1','-realtime','1','-b:v','1M'")])
-for mod in ('sd_exchange.py','coldchain.py','system_disk.py','update_media.py'):cp(nat/mod,N/mod)
+for mod in ('sd_exchange.py','sd_package.py','coldchain.py','system_disk.py','update_media.py'):cp(nat/mod,N/mod)
 cp(nat/'media_journal.py',N/'media_journal.py')
 cp(nat/'settings.py',N/'settings.py')
 cp(nat/'firmware_store.py',N/'firmware_store.py')

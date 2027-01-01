@@ -41,6 +41,35 @@ static qemu_irq sensor_lines[5];
 // Avoid accumulating callback latency. Never replay a backlog of edges
 // after a stall, or shorten the guest pre-VD deadline.
 static bool paced_sensor;
+#if defined(FP2_NATIVE_PACING) && !defined(CONFIG_PPOLL)
+extern void fp2_clock_divide(unsigned divisor);
+// Account only for time spent waiting for PBLM completion acknowledgements
+// from the emulated CPU. No guest RAM, task states or build IDs are involved.
+static int64_t phase_asserted, phase_service;
+static unsigned phase_divisor=1;
+static bool phase_fast;
+static void phase_clock(bool fast)
+{
+    // The 120 Hz program leaves 1 ms between PREVD and the next VD.
+    // Use that slack as an emulation budget, not a measured bus latency.
+    // Hold the selected pace for the burst, never catch up missed frames.
+    const int64_t budget=1000000;
+    unsigned rate=1;
+    if (fast) {
+        rate=phase_divisor;
+        if (phase_service>2*budget) rate=3;
+        else if (phase_service>budget) rate=MAX(rate,2u);
+    } else {
+        phase_asserted=0;
+    }
+    phase_fast=fast;
+    phase_service=0;
+    if (rate!=phase_divisor) {
+        fp2_clock_divide(rate);
+        phase_divisor=rate;
+    }
+}
+#endif
 static void sensor_next(QEMUTimer *timer, int64_t *deadline)
 {
     int64_t now=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -208,6 +237,10 @@ static void pblm_done(void *opaque)
     stl_le_p(r+4,0);
     stl_le_p(r+0x20,1);
     stl_le_p(r+0x24,ldl_le_p(r+0x24)|1);
+#if defined(FP2_NATIVE_PACING) && !defined(CONFIG_PPOLL)
+    if (phase_fast && (ldl_le_p(r+0x2c)&1))
+        phase_asserted=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+#endif
     pblm_update();
 }
 
@@ -221,6 +254,12 @@ static bool pblm_write(unsigned offset,uint32_t value)
         else timer_del(pblm_timer);
         return true;
     case 0x4028: // ISR acknowledges with W1C before the callback.
+#if defined(FP2_NATIVE_PACING) && !defined(CONFIG_PPOLL)
+        if (phase_asserted && (value&1) && (ldl_le_p(r+0x4024)&1)) {
+            phase_service+=qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)-phase_asserted;
+            phase_asserted=0;
+        }
+#endif
         stl_le_p(r+0x4024,ldl_le_p(r+0x4024)&~value);
         break;
     case 0x402c:
@@ -393,6 +432,10 @@ static void sensor_sync_tick(void *opaque)
     // In the matching 120 Hz mode both comparators share a crystal.
     // Drive both from one deadline to avoid relative drift under load.
     bool paired=s->index<=1 && sensor_sync[0].active && sensor_phase_ns()==AF_HALF_NS;
+#if defined(FP2_NATIVE_PACING) && !defined(CONFIG_PPOLL)
+    // Geometry can change without a stop command.
+    if (phase_fast && !s->index && !paired) phase_clock(false);
+#endif
     if (paired && s->index) return;
     static int64_t vd;
     if (paired && !s->second) {
@@ -402,6 +445,9 @@ static void sensor_sync_tick(void *opaque)
             return;
         }
         vd=now;
+#if defined(FP2_NATIVE_PACING) && !defined(CONFIG_PPOLL)
+        if (paced_sensor) phase_clock(true);
+#endif
         lm_frame_clock(2);
     } else if (s->index==1 && !s->second && sensor_phase_ns()==16666667 &&
                sensor_sync[0].active) {
@@ -560,6 +606,9 @@ static bool sensor_write(FP2Bank *bank,hwaddr offset,uint64_t value,unsigned siz
             }
             s->deadline=0;
             s->active=enable;
+#if defined(FP2_NATIVE_PACING) && !defined(CONFIG_PPOLL)
+            if (s->index<=1) phase_clock(false);
+#endif
             if (!enable && s->index==1) lm_frame_clock(0);
             // A receiver may remain armed across a change of SG mode.
             // Restart the link clock when its input clock returns.

@@ -1,6 +1,43 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Included only by the private macOS native board's qemu-timer.c.
 #include <sys/select.h>
+#include "qemu/seqlock.h"
+
+// MTTCG advances virtual time at wall speed even if an interrupt handler
+// is descheduled. During high-speed readout, budget more host execution
+// time for the entire SoC, not just the sensor or a particular interrupt.
+// The device callbacks changing the slope run under the BQL. Clock readers
+// also include vCPU threads sampling the ARM generic timer without the BQL.
+static QemuSeqLock fp2_clock_lock;
+static int64_t fp2_real_epoch, fp2_guest_epoch;
+static unsigned fp2_divisor = 1;
+
+static int64_t fp2_virtual_clock(void)
+{
+    unsigned seq;
+    int64_t now;
+    do {
+        seq = seqlock_read_begin(&fp2_clock_lock);
+        int64_t elapsed = cpus_get_virtual_clock() - qatomic_read(&fp2_real_epoch);
+        now = qatomic_read(&fp2_guest_epoch) + elapsed / qatomic_read(&fp2_divisor);
+    } while (seqlock_read_retry(&fp2_clock_lock, seq));
+    return now;
+}
+
+void fp2_clock_divide(unsigned divisor);
+void fp2_clock_divide(unsigned divisor)
+{
+    if (divisor == fp2_divisor) {
+        return;
+    }
+    seqlock_write_begin(&fp2_clock_lock);
+    int64_t host = cpus_get_virtual_clock();
+    int64_t guest = fp2_guest_epoch + (host - fp2_real_epoch) / fp2_divisor;
+    qatomic_set(&fp2_real_epoch, host);
+    qatomic_set(&fp2_guest_epoch, guest);
+    qatomic_set(&fp2_divisor, divisor);
+    seqlock_write_end(&fp2_clock_lock);
+}
 
 static int fp2_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
 {

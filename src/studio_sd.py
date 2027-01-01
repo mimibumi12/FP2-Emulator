@@ -4,13 +4,15 @@ import ctypes
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import struct
 import tempfile
 
 from studio_card import STILL
 from firmware_bin import BASE
-from media import NATIVE_3290_SHA, STUDIO_SD_SIZE
+from media import STUDIO_SD_SIZE
+from sd_package import inspect_package, read_stream_header, MIN_SIZE, MAX_SIZE
 
 
 @contextmanager
@@ -40,17 +42,40 @@ def volume(path, mode='rb'):
             os.fsync(f.fileno())
 
 
-def update_digest(root):
-    handle=root.open(BASE.filename)
+def update_digest(root, filename=BASE.filename):
+    entry=root.find(filename)
+    if not entry or entry.IsDir() or entry.u64ValidDataLength!=entry.u64DataLength:
+        return None
+    remaining=entry.u64DataLength
+    if not MIN_SIZE<=remaining<=MAX_SIZE:
+        return None
+    handle=root.open(filename)
     digest=hashlib.sha256()
     try:
-        if handle.Entry.u64ValidDataLength!=BASE.size or handle.Entry.u64DataLength!=BASE.size:
-            return None
-        while block:=handle.read(1<<20):
+        while remaining:
+            block=handle.read(min(remaining,1<<20))
+            if not block:
+                return None
             digest.update(block)
+            remaining-=len(block)
     finally:
         handle.close()
     return digest.hexdigest()
+
+
+def _card_version(root, filename):
+    # Report what the SD header advertises. Only the installed RTOS can
+    # identify the camera build. Never scan the entire file just to browse.
+    entry=root.find(filename)
+    if entry.u64ValidDataLength!=entry.u64DataLength:
+        return None
+    f=root.open(filename)
+    try:
+        return read_stream_header(f,entry.u64DataLength).version
+    except ValueError:
+        return None
+    finally:
+        f.close()
 
 
 def directory(path, folder):
@@ -69,8 +94,8 @@ def directory(path, folder):
                 entry['photo']=name
         if not folder:
             for entry in entries:
-                if not entry['folder'] and entry['name'].upper()==BASE.filename:
-                    entry['version']={BASE.digest:'1.01.3288',NATIVE_3290_SHA:'1.01.3290'}.get(update_digest(root))
+                if not entry['folder'] and re.fullmatch(r'FP2_V[0-9]{3}\.BIN',entry['name'],re.I):
+                    entry['version']=_card_version(root,entry['name'])
     return sorted(entries,key=lambda e:(not e['folder'],e['name'].casefold()))
 
 
@@ -95,21 +120,21 @@ def photo(path, name):
             return data
 
 
-def receive(stream, target, native):
-    digest=hashlib.sha256()
-    remaining=BASE.size
-    with target.open('xb') as dest:
+def receive(stream, target, size):
+    # Finish the bounded HTTP upload before reporting a bad header or
+    # component, so the browser receives the error instead of a broken pipe.
+    if not MIN_SIZE<=size<=MAX_SIZE:
+        raise ValueError('FP2 升级包长度无效。')
+    with target.open('x+b') as dest:
+        remaining=size
         while remaining:
-            block=stream.read(min(1<<20,remaining))
+            block=stream.read(min(remaining,1<<20))
             if not block:
                 raise ValueError('文件传输中断，请重新拖入。')
-            digest.update(block)
             dest.write(block)
             remaining-=len(block)
-    value=digest.hexdigest()
-    if value!=BASE.digest and not (native and value==NATIVE_3290_SHA):
-        raise ValueError('校验失败，请使用原厂 1.01 完整包或兼容的 3290 模拟器镜像。')
-    return value
+        dest.seek(0)
+        return inspect_package(dest,size).digest
 
 
 def write_update(path, source, expected):
@@ -120,11 +145,13 @@ def write_update(path, source, expected):
         clone=ctypes.CDLL(None,use_errno=True).clonefile
         if clone(os.fsencode(path),os.fsencode(new),0):
             raise OSError(ctypes.get_errno(),'Cannot clone SD image')
+        with source.open('rb') as f:
+            filename=read_stream_header(f,os.fstat(f.fileno()).st_size).filename
         with volume(new,'r+b') as root:
-            existing=root.find(BASE.filename)
+            existing=root.find(filename)
             if existing and existing.IsDir():
                 raise ValueError('卡中已有同名目录，未写入固件。')
-            handle=root.create(BASE.filename)
+            handle=root.create(filename)
             try:
                 with source.open('rb') as f:
                     while block:=f.read(1<<20):
@@ -133,6 +160,6 @@ def write_update(path, source, expected):
                 handle.close()
         # Reopen and follow the exFAT cluster chain, which can be fragmented.
         with volume(new) as root:
-            if update_digest(root)!=expected:
+            if update_digest(root,filename)!=expected:
                 raise OSError('Readback failed')
         new.replace(path)

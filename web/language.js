@@ -12,6 +12,8 @@ export function t(source){
  if(source.endsWith('。')&&Object.hasOwn(en,source.slice(0,-1)))return en[source.slice(0,-1)]
  if(!/[一-龥]/.test(source))return source
  return source
+  .replace(/^FP2 分段 ([0-9A-F]+) 校验失败。$/,'Checksum failed for FP2 component $1.')
+  .replace(/^FP2 分段 (\d+) 的编号或长度无效。$/,'Invalid index or size for FP2 component $1.')
   .replace(/^请选择完整固件 (.+)，开源代码 ZIP 无法启动相机。$/,'Choose the complete $1 firmware. The source ZIP cannot boot the camera.')
   .replace(/^请选择适马 FP2 原厂完整固件 (.+)。$/,'Choose the complete original FP2 firmware $1.')
   .replace(/^固件大小不符。请使用完整的 (.+)。$/,'Wrong firmware size. Choose the complete $1 file.')

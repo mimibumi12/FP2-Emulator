@@ -108,12 +108,14 @@ def _transfer(sock,command):
     return body
 
 
-def _run(tmp,qemu,timeout,report):
+def _run(tmp,qemu,timeout,report,*,main_size=None):
     import re
     import socket
     import subprocess
     import time
 
+    if main_size is not None and (type(main_size) is not int or not 0<main_size<=DRAM[2]-DRAM[1]):
+        raise ValueError('Invalid RTOS handoff span')
     env={k:v for k,v in os.environ.items() if not k.startswith(('FP2_','DYLD_','QEMU_'))}
     for flag in 'CLOCK DISPLAY DSI MISC EMRESET FABRIC SDHCI MMC PHY WIDE'.split():
         env['FP2_'+flag]='1'
@@ -137,20 +139,24 @@ def _run(tmp,qemu,timeout,report):
             else:
                 raise ValueError('Cold QEMU failed to start')
             sock.settimeout(max(.1,deadline-time.monotonic()))
-            # Halt before the first payload instruction can change DDR.
-            # The other three addresses are the loader's abort loops.
-            for addr in (DRAM[1],DRAM[2],0x820c194,0x820b0b4,0x820c844):
+            # The combined disk hands off the RTOS only. A new bootloader
+            # may have valid code at the old build's diagnostic stop points.
+            targets=(DRAM[1],) if main_size else DRAM[1:3]
+            stops=targets if main_size else (*targets,0x820c194,0x820b0b4,0x820c844)
+            for addr in stops:
                 if _transfer(sock,f'Z1,{addr:x},4')!=b'OK':
                     raise ValueError('Cannot arm cold boot observation')
             if not _transfer(sock,'c').startswith(b'T05'):
                 raise ValueError('Unexpected cold boot stop')
             commands='stop\n'+''.join(f'cpu {i}\ninfo registers\n' for i in range(4))
-            commands+=''.join(f'pmemsave {DRAM[i]:#x} {SIZES[i]} ram{i}\n' for i in range(1,5))
+            sizes=(main_size,) if main_size else SIZES[1:5]
+            commands+=''.join(f'pmemsave {DRAM[i]:#x} {size} ram{i}\n'
+                              for i,size in enumerate(sizes,1))
             out,_=proc.communicate((commands+'quit\n').encode(),timeout=max(.1,deadline-time.monotonic()))
             pcs=[int(pc,16) for pc in re.findall(rb'PC=([0-9a-fA-F]+)',out)]
             report.append('PC '+' '.join(hex(v) for v in pcs))
-            if proc.returncode or not any(pc in DRAM[1:3] for pc in pcs):
-                raise ValueError('Original 1002 boot loader stopped before the handoff')
+            if proc.returncode or not any(pc in targets for pc in pcs):
+                raise ValueError('Boot loader stopped before the handoff')
         finally:
             if proc.poll() is None:
                 proc.kill()

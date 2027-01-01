@@ -1,4 +1,4 @@
-"""Run the original, hash-pinned images. Unknown MMIO terminates the run."""
+"""Run the selected camera images. Unknown MMIO terminates the run."""
 from pathlib import Path
 import argparse
 import time
@@ -157,32 +157,52 @@ def desktop_panel(temp,enabled):
                     viewer.kill()
 
 
-def studio_initrd(segments, *, use_cache=True):
-    """Boot the same 1002 initramfs, already inflated by the host.
+def studio_initrd(segments):
+    """Speed up the guest's gzip boot using only its own initramfs and DTB.
 
-    Guest gzip decompression delays Linux usbipcu until after the RTOS
-    audio queue can fill. Only adjust the RAM disk bounds in the temporary
-    boot description. The source segments and both programs stay intact.
+    Leave other compression formats, multi-part archives and unknown /chosen
+    layouts intact for the guest. No host extraction or cached replacement.
     """
     import zlib
-    image = ROOT/'filesystems'/'1002.cpio'
-    expected = '0cd0db838d0aa8cf8631ddb85ef9c75ef05d6309f36f7a7d6a43fade1db9246c'
+    from firmware import dtb
+    from coldchain import DRAM
+    archive,tree=segments[3:5]
+    if not archive.startswith(b'\x1f\x8b'):
+        return
     try:
-        data = image.read_bytes() if use_cache else b''
-    except OSError:
-        data = b''
-    if hashlib.sha256(data).hexdigest()!=expected:
-        data = zlib.decompress(segments[3], wbits=31)
-        if hashlib.sha256(data).hexdigest()!=expected:
-            raise ValueError('Unexpected 1002 initramfs')
-    tree = segments[4]
-    old = b'initrd=0x4E1010000,30121607'
-    new = f'initrd=0x4E1010000,{len(data)}'.encode('ascii')
-    end = struct.pack('>Q',0x4e1f10000)
-    if len(old)!=len(new) or tree.count(old)!=1 or tree.count(end)!=1:
-        raise ValueError('Unexpected 1002 initrd bounds')
-    segments[3] = data
-    segments[4] = tree.replace(old,new).replace(end,struct.pack('>Q',0x4e1010000+len(data)))
+        chosen=dtb(tree)['/chosen']
+        args=chosen['bootargs']
+        end=chosen['linux,initrd-end']
+        start=struct.pack('>Q',DRAM[3])
+        if chosen['linux,initrd-start']!=start or len(end)!=8:
+            return
+    except (ValueError,AssertionError,KeyError,IndexError,struct.error):
+        return
+    pattern=rb'(?:^| )initrd=(0x[0-9a-fA-F]+),([0-9]+)(?= |\x00)'
+    match=re.search(pattern,args)
+    if not match or tree.count(args)!=1 or tree.count(end)!=1:
+        return
+    if len(match[1])>18 or len(match[2])>10 or int(match[1],16)!=DRAM[3]:
+        return
+    length=int(match[2])
+    if not 0<length<=len(archive) or any(memoryview(archive)[length:]):
+        return
+    # Host acceleration has a memory budget. Larger images still reach Linux.
+    limit=128<<20
+    decoder=zlib.decompressobj(31)
+    try:
+        data=decoder.decompress(memoryview(archive)[:length],limit)
+    except zlib.error:
+        return
+    if not decoder.eof or decoder.unused_data or len(data)>=limit:
+        return
+    size=str(len(data)).encode()
+    if len(size)>len(match[2]):
+        return
+    # Stay within the original FDT property length. Never touch adjacent nodes.
+    new_args=args[:match.start(2)]+size.ljust(len(match[2]))+args[match.end(2):]
+    segments[3]=data
+    segments[4]=tree.replace(args,new_args).replace(end,struct.pack('>Q',DRAM[3]+len(data)))
 
 
 def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=False):
@@ -193,7 +213,7 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
     native_sd = update_board and os.getenv('FP2_NATIVE_SD')=='1'
     if system:
         if not getattr(live,'studio',False) or stage!='app' or name!='1002' or os.getenv('FP2_STUDIO_PACKAGE'):
-            raise ValueError('持久化实验盘只支持原厂 1.01。')
+            raise ValueError('持久化系统盘需要内置机身启动流程。')
         import system_disk
         segments,rx_image=system_disk.boot(system)
     else:
@@ -220,7 +240,7 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
         if profile!='menu' or name!='1002':
             raise ValueError('Live preview requires menu and 1002')
         if studio:
-            studio_initrd(segments, use_cache=not system)
+            studio_initrd(segments)
         env['FP2_LIVE']='1'
         if studio and os.getenv('FP2_AF_TRACE')=='1':
             env['FP2_AF_TRACE']='1'
@@ -289,12 +309,15 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
                     cmd+=['-trace','enable='+event]
             if os.getenv('FP2_SD_LOG'):
                 cmd+=['-trace','enable=sdhci_access']
-            # Normal Studio uses a disposable sparse disk. Only the isolated
-            # update lab persists writes in its validated image.
+            # The built-in camera uses its persistent eMMC. Imported test
+            # copies use a disposable sparse disk.
             if system:
                 (temp/'internal.img').symlink_to(system/('emmc.img' if update_board else 'internal.img'))
                 (temp/'internal.entries').write_text('[]')
-                record['icon_media_sha256']=system_disk.ICON_SHA
+                from update_media import USER
+                with (temp/'internal.img').open('rb') as source:
+                    source.seek(system_disk.ICON_AT+(USER if update_board else 0))
+                    record['icon_media_sha256']=hashlib.sha256(source.read(0x2880000)).hexdigest()
             elif 'EXFAT' in flags:
                 from media import make_image
                 if 'ICONS' in flags:
@@ -414,7 +437,22 @@ def check(name, stage, profile, pll='1200', *, seconds=None, shift=None, live=Fa
                     proc.communicate(b'quit\n',timeout=3)
                     record['stop']='timed sample'
                 else:
-                    record['stop']='guest exited'
+                    # Temporary monitor files go away when this boot ends.
+                    # Keep the exit status and board fault coordinates only.
+                    record['stop']=f'guest exited ({proc.returncode})'
+                    with (temp/'monitor.log').open('rb') as log:
+                        log.seek(max(0,os.fstat(log.fileno()).st_size-8192))
+                        tail=log.read()
+                    fault=re.search(rb'FP2_STOP unmapped=(read|write) address=(0x[0-9a-f]+) width=(\d+)',tail)
+                    cpu=re.search(rb'FP2_CPU core=(\d+) pc=(0x[0-9a-f]+)',tail)
+                    if b'FP2_POLL ' in tail:
+                        record['stop']+=' repeated polling'
+                    elif b'IDMAC_GEOMETRY ' in tail:
+                        record['stop']+=' invalid DMA geometry'
+                    if fault:
+                        record['stop']+=' '+fault[0].decode('ascii')
+                    if cpu:
+                        record['pc']=cpu[2].decode('ascii')
                 viewer.save()
                 return record
             actions=b'stop\ninfo registers -a\n'

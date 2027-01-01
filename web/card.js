@@ -280,7 +280,7 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
     const size=item.size
     if(size!=null)detail.textContent=size>=1048576?(size/1048576).toFixed(1)+' MiB':Math.ceil(size/1024)+' KiB'
     if(item.version)detail.textContent=item.version+' · '+detail.textContent
-    row.append(icon(item.video?'start':item.name.toUpperCase()===rootInfo.filename?'chip':'picture'),name)
+    row.append(icon(item.video?'start':item.version?'chip':'picture'),name)
     if(preview)row.onclick=()=>playback(files,item)
    }
    row.append(detail)
@@ -298,7 +298,7 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
    if(!path.length){
     rootInfo=info
     drop.disabled=reader||!info.writable
-    drop.querySelector('small').textContent=t(info.native?'FP2 1.01 BIN 或 3290 .fp2sim':'FP2 1.01 BIN · 临时卡')
+    drop.querySelector('small').textContent=t('FP2 完整升级包 · .BIN / .fp2sim')
     if(!reader&&!info.writable)sdMessage(!ready()?'关机后只能浏览。开机并返回取景画面后可写卡。':
      info.native?'请返回取景画面后再写卡。':'请切回机身固件后再写卡。')
     if(!reader&&info.exports.length)info.entries.push({folder:true,name:t('本机导出'),exports:info.exports})
@@ -313,16 +313,14 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
   if(reader||library.inert||!rootInfo?.writable)return
   clearCandidate()
   const input=files[0]
-  if(files.length!==1||!(rootInfo.native?/\.(bin|fp2sim)$/i:/\.bin$/i).test(input.name)||input.size!==rootInfo.size)
+  if(files.length!==1||!(/\.(bin|fp2sim)$/i).test(input.name)||input.size<rootInfo.minSize||input.size>rootInfo.maxSize)
    return sdMessage('请一次拖入一个受支持的完整 FP2 升级包。')
   candidate=input
   drop.hidden=true
   confirm.hidden=false
   confirm.querySelector('strong').textContent=input.name
-  const replace=rootInfo.entries.some(e=>e.name.toUpperCase()===rootInfo.filename)
-  confirm.querySelector('small').textContent=english?
-   (replace?'Replace ':'Write ')+rootInfo.filename+' in the root folder and restart the simulator? Confirm the update in the camera menu.':
-   '将'+(replace?'替换':'写入')+'根目录的 '+rootInfo.filename+' 并重启模拟器。升级需在机身菜单确认。'
+  confirm.querySelector('small').textContent=t('按包内版本写入卡根目录，替换同名升级文件。请在机身菜单确认升级。')+
+    (rootInfo.native?'':t('临时卡写入后会重启模拟器。'))
  }
  drop.onclick=()=>sdFile.click()
  sdFile.onchange=()=>{stage(sdFile.files);sdFile.value=''}
@@ -346,9 +344,10 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
   library.inert=true
   sdMessage('正在校验固件并写入虚拟卡…')
   try{
-   await writeCard(candidate)
+   const native=rootInfo.native
+   await writeCard(candidate,native)
    library.close()
-   toast('已写入虚拟 SD 卡，正在重启模拟器',3000)
+   toast(native?'已写入虚拟 SD 卡，请插回相机':'已写入虚拟 SD 卡，正在重启模拟器',3000)
   }catch(e){sdMessage(e.message)}
   finally{library.inert=false}
  }

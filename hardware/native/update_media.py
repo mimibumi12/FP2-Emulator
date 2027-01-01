@@ -1,5 +1,6 @@
 """Isolated 1.01 update disk, QEMU boot1 + boot2 + user. Never writes installed files."""
 from pathlib import Path
+from contextlib import contextmanager
 import errno
 import os
 import stat
@@ -8,6 +9,7 @@ import tempfile
 
 from coldchain import DRAM, RECORD, SECTOR, SIZES, TABLE_BYTES
 from media import make_image
+from sd_package import format_version
 from system_disk import ICON_AT, inspect
 
 USER = 8 << 20
@@ -16,6 +18,11 @@ TABLE_LBA = 0x7d00000
 DATA_LBA = TABLE_LBA + 0x300
 BOOT_LBA = 4
 GROUPS = (0, 1, 2, 2, 2, 4)
+# fp2-board.c maps 1 MiB for boot. peripherals.inc starts IPCU RAM at
+# 0x4ff000000. Stop each loaded slot at the next physical destination.
+BOOT_RAM = 1 << 20
+DDR_END = (0, DRAM[2], DRAM[4], 0x4ff000000, DRAM[3], 0)
+SYSTEM_END_LBA = 0x7d64000  # factory settings begin here (diagnose.py)
 # Guest updater retains the existing sector allocation at +0x14. Slot 0
 # is the DDR scratch area. Boundaries are lab conventions, not device LBAs.
 TRAINING_SECTORS = 52  # CMD25 and 52 x 512 B writes during cold boot
@@ -129,25 +136,25 @@ def initialize(folder, *, package=None, internal_root=None):
     return path
 
 
-def inspect_image(folder):
-    """Read the boot block and five components from addresses in the disk.
-    Layout checks are separate from the caller's component digest checks.
-    """
+@contextmanager
+def _image(folder):
+    """Open a regular backing and check the complete table before reading any slot."""
     path=Path(folder)/'emmc.img'
-    meta=path.lstat()
-    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_size!=USER+USER_SIZE:
-        raise ValueError('Invalid eMMC backing')
-    with path.open('rb') as f:
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+        meta=os.fstat(f.fileno())
+        if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_size!=USER+USER_SIZE:
+            raise ValueError('Invalid eMMC backing')
         header=f.read(2*SECTOR)
-        size,offset=struct.unpack_from('<II',header,12)
+        if len(header)!=2*SECTOR:
+            raise ValueError('Truncated boot1 header')
+        _,load,entry,size,offset=struct.unpack_from('<IIIII',header)
         table,=struct.unpack_from('<I',header,64)
-        if (size,offset,table)!=(SIZES[0],BOOT_LBA*SECTOR,TABLE_LBA):
+        if (load,entry,offset,table)!=(0x8200000,0x8200000,BOOT_LBA*SECTOR,TABLE_LBA) or not 0<size<=BOOT_RAM:
             raise ValueError('Invalid boot1 geometry')
-        f.seek(offset)
-        parts=[f.read(size)]
+        spans=[(offset,size)]
         f.seek(USER+table*SECTOR)
         data=f.read(TABLE_BYTES)
-        if struct.unpack_from('<I',data)[0]!=0x30000:
+        if len(data)!=TABLE_BYTES or struct.unpack_from('<I',data)[0]!=0x30000:
             raise ValueError('Invalid user table')
         # The 1.01 updater preserves slot 0 but packs the new segments
         # back-to-back and clears the allocation field of slots 1..5.
@@ -158,32 +165,66 @@ def inspect_image(folder):
             reserved = 0 if packed and i else CAPACITY[i]
             if (allocation,start,group,addr,entry)!=(reserved,cursor,GROUPS[i],DRAM[i],DRAM[i] if i in (1,2) else 0):
                 raise ValueError(f'Unexpected slot {i} position, capacity, group or target')
-            if (i==0 and n!=TRAINING_SECTORS*SECTOR) or n>CAPACITY[i]*SECTOR or (i and n!=SIZES[i] and (i!=1 or n!=17400448)):
+            if not n or (i==0 and n!=TRAINING_SECTORS*SECTOR) or (allocation and n>allocation*SECTOR):
                 raise ValueError(f'Unexpected slot {i} size')
+            if DDR_END[i] and addr+n>DDR_END[i]:
+                raise ValueError(f'Slot {i} exceeds its DDR region')
             cursor += allocation or (n+SECTOR-1)//SECTOR
-            if cursor>0x7d64000:
+            if cursor>SYSTEM_END_LBA:
                 raise ValueError('System slots exceed the reserved space')
             if i:
-                f.seek(USER+start*SECTOR)
-                parts.append(f.read(n))
-                if len(parts[-1])!=n:
-                    raise EOFError('Truncated component')
-        return parts
+                spans.append((USER+start*SECTOR,n))
+        yield f,spans
 
 
-# Accepted offline fixtures, independent of the official update catalogue.
-STOCK_MAIN = '995c84fd1c16c612fdc83061a91d39798fb7a19e18f66c00a10edd23da9cfe34'
-LAB_MAIN = '962a9b1a93bd0bbd6dbbd4189b4802e118363104a408c7699bb075ad391bc06d'
-NATIVE_MAIN = '408d2cc56c8b50ef5a4f16e8f22bd1a8b3ebc85f0f88eeed9128b69323002493'
-STOCK_0002 = '08e524899c95c53b9241b448732f8f597ec36306d9c66a146a8f266de8a5637e'
-DIGESTS = (
-    ('fad6be59c3877093426aa75280856604a1bfef21d2151f5b1ebd61b5f87ba741',),
-    (STOCK_MAIN, LAB_MAIN, NATIVE_MAIN, STOCK_0002),
-    ('98ec7173a1dcb0786b7eaccc869af9ea48c902b1c7306ce84ef1f2a22eb58b94',),
-    ('54192396e595eb03d08d36c4328ba9c62a151260bba789a71e435d02ba3fb27c',),
-    ('e322079e7bbac9a437f08ae3c3b15d6a1a35fd85dc10d50759050b74822aada1',),
-    ('27a3a9857dc2d65e34d6f008e244ae147594c23b127bc6f6cc4d192b6281f33e',),
-)
+def _read(f,offset,n):
+    f.seek(offset)
+    part=f.read(n)
+    if len(part)!=n:
+        raise ValueError('Truncated eMMC component')
+    return part
+
+
+def inspect_image(folder):
+    """Read installed components using the virtual board's actual slot table."""
+    with _image(folder) as (f,spans):
+        return [_read(f,*span) for span in spans]
+
+
+def main_version(main):
+    """Read the FP2 version record without executing the installed program.
+
+    The 0002 and 1002 applications expose two separate build getters. Locate
+    the 12-byte copy routine and follow its literal pointer, then cross-check
+    the build returned by MOV W0,#build / RET. A partially flashed application
+    can contain the start of one build and the record of another. The table's
+    +4 word can lag one generation even after a successful upgrade.
+    """
+    prefix=struct.pack('<II',0xb40000a0,0xd2800182)  # CBZ X0; MOV X2,#12
+    found=None
+    pos=main.find(prefix)
+    while 0<=pos<=len(main)-88:
+        page,load=struct.unpack_from('<II',main,pos+8)
+        if (pos%4==0 and page&0x9f00001f==0x90000001 and load&0xffc003ff==0xf9400021):
+            # ADRP X1 / LDR X1,[X1,#offset] address the record pointer.
+            delta=((page>>29)&3)|(((page>>5)&0x7ffff)<<2)
+            if delta&0x100000:
+                delta-=0x200000
+            literal=((pos+8)&~4095)+(delta<<12)+((load>>10)&4095)*8
+            mov,ret=struct.unpack_from('<II',main,pos+80)
+            if (0<=literal<=len(main)-8 and mov&0xffe0001f==0x52800000 and ret==0xd65f03c0):
+                record=struct.unpack_from('<Q',main,literal)[0]-DRAM[1]
+                if not 0<=record<=len(main)-12:
+                    return 'unknown'
+                major,minor,extra,build,flag=struct.unpack_from('<BBBxII',main,record)
+                if major>15 or extra>15 or flag!=1 or build!=((mov>>5)&65535):
+                    return 'unknown'
+                version=format_version(major,minor,extra,build)
+                if found and found!=version:
+                    return 'unknown'
+                found=version
+        pos=main.find(prefix,pos+4)
+    return found or 'unknown'
 
 
 def boot_image(folder, qemu, log=None, *, timeout=45):
@@ -194,20 +235,18 @@ def boot_image(folder, qemu, log=None, *, timeout=45):
     import coldchain
     import hashlib
     folder=Path(folder)
-    report=['FP2 1.01 combined eMMC, boot1 LBA 4, group 1 RTOS']
+    report=['FP2 combined eMMC, boot1 LBA 4, group 1 RTOS']
     try:
         parts=inspect_image(folder)
         for i,part in enumerate(parts):
             digest=hashlib.sha256(part).hexdigest()
             report.append(f'eMMC {i} size={len(part)} sha256={digest}')
-            if digest not in DIGESTS[i]:
-                raise ValueError(f'Unrecognized eMMC component {i}')
         with tempfile.TemporaryDirectory(prefix='fp2-boot-') as temp:
             tmp=Path(temp)
             (tmp/'boot').write_bytes(parts[0])
             (tmp/'emmc').symlink_to((folder/'emmc.img').resolve())
-            coldchain._run(tmp,Path(qemu).resolve(),timeout,report)
-            ram=(tmp/'ram1').read_bytes()[:len(parts[1])]
+            coldchain._run(tmp,Path(qemu).resolve(),timeout,report,main_size=len(parts[1]))
+            ram=(tmp/'ram1').read_bytes()
             if ram!=parts[1]:
                 raise ValueError('RTOS readback differs from the installed image')
             parts[1]=ram
@@ -220,10 +259,6 @@ def boot_image(folder, qemu, log=None, *, timeout=45):
 
 
 def installed_build(folder):
-    import hashlib
-    main = inspect_image(folder)[1]
-    digest = hashlib.sha256(main).hexdigest()
-    names = {STOCK_MAIN:'1.01.3288', STOCK_0002:'1.01.3289', LAB_MAIN:'1.01.3290', NATIVE_MAIN:'1.01.3290 · 9:8'}
-    if digest not in names:
-        raise ValueError('Unrecognized RTOS image on the test disk')
-    return names[digest]
+    """Report what the on-disk RTOS advertises, independently of boot success."""
+    with _image(folder) as (f,spans):
+        return main_version(_read(f,*spans[1]))

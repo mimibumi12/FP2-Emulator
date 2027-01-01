@@ -1,5 +1,6 @@
 """An isolated RX sidecar with a shared virtual GPIO/CSIO bus."""
 from contextlib import contextmanager
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -69,7 +70,7 @@ def companion(temp, record, limit, raw=None):
     record['rx_pd']=re.findall(r'RX_PD (.+)',text)[:24]
     record['rx_pins']=re.findall(r'PIDR (.+)',text)
     record['rx_ports']=re.findall(r'RX_PORT (.+)',text)
-    record['rx_image']=RX_SHA
+    record['rx_image']=hashlib.sha256(raw).hexdigest()
     for addr,label in [('e70','rx_charge_raw'),('11fc','rx_therm_raw')]:
         value=re.search(r'(?m)^0*'+addr+r':\s+0x([0-9a-f]+)',text)
         if value: record[label]=int(value[1],16)

@@ -1,4 +1,4 @@
-"""Offline, isolated 1.01 eMMC lab. Only original Studio-supported images.
+"""Offline, isolated FP2 eMMC and RX flash.
 
 Provisioning initializes a NEW simulated machine. It is a host operation,
 separate from the guest's SYSTEM -> Firmware Update menu.
@@ -75,9 +75,20 @@ def check_parts(parts):
         raise ValueError('虚拟系统分段不完整，启动已停止。')
 
 
-def inspect(folder):
+def _combined(folder):
+    path=folder/'emmc.img'
+    # A dangling link is a broken active disk, never a reason to load a mirror.
+    return path.exists() or path.is_symlink()
+
+
+def _read_rx(folder,combined):
     for name,size in FILES.items():
-        meta=(folder/name).lstat()
+        if name=='rx.img':
+            continue
+        path=folder/name
+        if combined and not (path.exists() or path.is_symlink()):
+            continue  # legacy split files may accompany an upgraded Studio disk
+        meta=path.lstat()
         if not stat.S_ISREG(meta.st_mode) or meta.st_size!=size or meta.st_nlink!=1:
             raise ValueError('虚拟磁盘文件不正确。')
     data=folder/'rx-data.img'
@@ -85,11 +96,32 @@ def inspect(folder):
         meta=data.lstat()
         if not stat.S_ISREG(meta.st_mode) or meta.st_size!=8192 or meta.st_nlink!=1:
             raise ValueError('副控数据存储文件不正确。')
+    with os.fdopen(os.open(folder/'rx.img',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+        meta=os.fstat(f.fileno())
+        if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_size!=FILES['rx.img']:
+            raise ValueError('副控映像不完整。')
+        rx=f.read(FILES['rx.img'])
+    if len(rx)!=FILES['rx.img']:
+        raise ValueError('副控映像不完整。')
+    if combined:
+        # rx-flash.inc maps the writable 128 KiB flash at 0xfffe0000.
+        # rx-clock.inc fetches the little-endian reset PC from its last word.
+        vector=struct.unpack_from('<I',rx,len(rx)-4)[0]
+        if not 0xfffe0000<=vector<0xfffffffc:
+            raise ValueError('副控复位地址超出虚拟闪存范围。')
+    elif hashlib.sha256(rx).hexdigest()!=BASE.stock['2000']:
+        raise ValueError('副控映像不完整。')
+    return rx
+
+
+def inspect(folder):
+    combined=_combined(folder)
+    rx=_read_rx(folder,combined)
+    if combined:
+        from update_media import inspect_image
+        return inspect_image(folder),rx
     parts=coldchain.read_parts(folder)
     check_parts(parts)
-    rx=(folder/'rx.img').read_bytes()
-    if hashlib.sha256(rx).hexdigest()!=BASE.stock['2000']:
-        raise ValueError('副控映像不完整。')
     with (folder/'internal.img').open('rb') as f:
         f.seek(ICON_AT)
         if hashlib.sha256(f.read(0x2880000)).hexdigest()!=ICON_SHA:
@@ -116,12 +148,11 @@ def snapshot(folder, destination):
     with locked(folder) as source:
         inspect(source)
         destination.mkdir(mode=0o700)
-        names=[*FILES,'machine']
+        names=[name for name in FILES if (source/name).exists()]
+        names.append('machine')
         if (source/'rx-data.img').is_file():
             names.append('rx-data.img')
-        if (source/'emmc.img').exists():
-            from update_media import inspect_image
-            inspect_image(source)
+        if _combined(source):
             names.insert(0,'emmc.img')
         for name in names:
             if clone(os.fsencode(source/name),os.fsencode(destination/name),0):
@@ -130,15 +161,19 @@ def snapshot(folder, destination):
 
 
 def boot(folder):
-    """Run 00_boot, admit only the actual guest-loaded, verified 1.01 payload."""
-    reference,rx = inspect(folder)
+    """Run 00_boot on the active disk. boot_image checks its own eMMC readback."""
+    combined=_combined(folder)
+    if combined:
+        rx=_read_rx(folder,True)
+    else:
+        reference,rx = inspect(folder)
     native = Path(__file__).resolve().parent
     qemu = native/'.build'/'cold-qemu-system-aarch64'
     if not qemu.is_file() and native.parents[2].name=='Resources':
         qemu = native.parents[3]/'MacOS'/'cold-qemu-system-aarch64'
     with tempfile.TemporaryDirectory(dir=folder,prefix='.startup-') as tmp:
         log = Path(tmp)/'boot.log'
-        if (folder/'emmc.img').exists():
+        if combined:
             from update_media import boot_image
             loaded = boot_image(folder,qemu=qemu,log=log)
             log.replace(folder/'boot.log')

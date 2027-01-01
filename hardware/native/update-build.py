@@ -33,6 +33,10 @@ def native_timer(tmp):
     # Distributed source archives carry the helper next to qemu-timer.c.
     shutil.copyfile(helper if helper.is_file() else src/'util/fp2-poll.inc',tmp/helper.name)
     text=text.replace(entry,'#ifndef CONFIG_PPOLL\n#include "fp2-poll.inc"\n#endif\n\n'+entry)
+    clock='return cpus_get_virtual_clock();'
+    if text.count(clock)!=1:
+        raise ValueError('Unexpected QEMU virtual clock implementation')
+    text=text.replace(clock,'#ifndef CONFIG_PPOLL\n        return fp2_virtual_clock();\n#else\n        '+clock+'\n#endif')
     (tmp/'timer.c').write_text(text.replace(fallback,'return fp2_poll_ns(fds, nfds, timeout);'))
     target=str(tmp/'timer.o')
     cmd=[str(tmp/'timer.c') if arg.endswith('/'+unit) else arg.replace(obj,target)
@@ -52,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix='update-build-',dir=base/'.build') as fo
     if native:
         core=tmp/'hw/core'
         for name in ('idmac.inc','sensor.inc','rsz.inc','r2y.inc','jpeg.inc','display.inc'):
-            shutil.copyfile(src/'hw/core'/name,core/name)
+            shutil.copyfile(base/name if (base/name).is_file() else src/'hw/core'/name,core/name)
         for inc in still.glob('*.inc'):
             shutil.copyfile(inc,core/inc.name)
         subprocess.run(['patch','-p1','-i',still/'board.patch'],cwd=core,check=True)
@@ -71,6 +75,7 @@ with tempfile.TemporaryDirectory(prefix='update-build-',dir=base/'.build') as fo
                 arg=str(tmp/'update')
             cmd[i]=arg
         if '-c' in cmd:
+            if timer:cmd.append('-DFP2_NATIVE_PACING')
             if native:cmd.append('-I'+str(jpeg/'include'))
             cmd.append('-I'+str(src/('hw/core' if any('fp2-board.c' in arg for arg in cmd) else 'hw/sd')))
         else:

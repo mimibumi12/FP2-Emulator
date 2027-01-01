@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import struct
 from pathlib import Path
 
@@ -103,63 +104,41 @@ def make_card(directory, card_root, *, internal_root=None, update_bin=None):
         _populate(Path(directory)/'internal.img',internal_root)
 
 
-# The standalone simulator fixture is only an input to the isolated SD
-# peripheral. Keep it separate from the catalogue of official packages.
-LAB_3290_SHA = 'd60e094ccc3d2852d8a69fa73f52e02b723396f93370393ebcf5d13b567800ec'
-
-
-NATIVE_3290_SHA = '9f2010feadfed8c341b0202a6211d3c767423389c3b30ea9cc84463ce3a464fc'
-
-
-def _stage_lab_3290(source,handle,expected_size):
-    expected=NATIVE_3290_SHA if os.getenv('FP2_NATIVE_SD')=='1' else LAB_3290_SHA
-    if not os.getenv('FP2_SYSTEM_DISK') or source.is_symlink() or not source.is_file():
-        raise ValueError('实验镜像仅用于独立虚拟系统盘。')
-    digest=hashlib.sha256()
-    with source.open('rb') as stream:
-        if os.fstat(stream.fileno()).st_size!=expected_size:
-            raise ValueError('实验镜像大小不符。')
-        for pos in range(0,expected_size,1<<20):
-            data=stream.read(min(1<<20,expected_size-pos))
-            digest.update(data)
-            handle.write(data)
-        if stream.read(1) or digest.hexdigest()!=expected:
-            raise ValueError('实验镜像内容不符。')
-    return expected
-
-
 def seed_update(target,source):
-    """Stage an exact, hash-pinned update in the private virtual SD."""
+    """Populate a newly formatted virtual card using the package's own directory."""
     from FATtools import Volume,disk
     from unittest.mock import patch
-    from firmware_bin import BASE,verify_bin
-    with patch.object(disk,'get_size',lambda path:Path(path).stat().st_size):
-        root=Volume.vopen(str(target),'r+b')
-    try:
-        if root.find(BASE.filename):
-            raise FileExistsError(BASE.filename)
-        handle=root.create(BASE.filename)
+    from sd_package import read_stream_header,inspect_package
+    with os.fdopen(os.open(source,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as stream:
+        info=os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError('请选择常规文件。')
+        header=read_stream_header(stream,info.st_size)
+        stream.seek(0)
+        with patch.object(disk,'get_size',lambda path:Path(path).stat().st_size):
+            root=Volume.vopen(str(target),'r+b')
         try:
-            source=Path(source)
-            if source.suffix=='.fp2sim':
-                expected=_stage_lab_3290(source,handle,BASE.size)
-            else:
-                expected=verify_bin(source,output=handle).digest
-            handle.seek(0)
-            start=START*SECTOR+handle.File.realtell()
+            if root.find(header.filename):
+                raise FileExistsError(header.filename)
+            handle=root.create(header.filename)
+            try:
+                package=inspect_package(stream,info.st_size,output=handle)
+                if package.filename!=header.filename or stream.read(1):
+                    raise ValueError('读取期间固件发生变化，请重试。')
+                handle.seek(0)
+                start=START*SECTOR+handle.File.realtell()
+            finally:
+                handle.close()
         finally:
-            handle.close()
-    finally:
-        root.close()
-        root.boot.stream.disk.close()
-    # A new card has a single contiguous run. Verify actual bytes in the
-    # backing file before allowing the VM to use it or logging a sector span.
+            root.close()
+            root.boot.stream.disk.close()
+    # New media allocates a contiguous extent. Compare with the bytes transferred.
     digest=hashlib.sha256()
     with target.open('rb') as f:
         f.seek(start)
-        for offset in range(0,BASE.size,1<<20):
-            digest.update(f.read(min(1<<20,BASE.size-offset)))
-    if digest.hexdigest()!=expected:
+        for offset in range(0,package.size,1<<20):
+            digest.update(f.read(min(1<<20,package.size-offset)))
+    if digest.hexdigest()!=package.digest:
         raise ValueError('虚拟 SD 卡中的完整固件与原始文件不一致。')
     return start//SECTOR
 

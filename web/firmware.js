@@ -30,7 +30,7 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
   }
   open.setAttribute('aria-controls',panel.id)
   const base=versions.get(id)
-  const tag=id==='builtin'?(base||'1.01'):(base?base+' · ':'')+id.slice(0,8)
+  const tag=id==='builtin'?(!base||base==='unknown'?t('版本未知'):base):(base?base+' · ':'')+id.slice(0,8)
   $('#version').textContent='FW '+tag
   open.title=t('固件管理')+' · '+t(id==='builtin'?'机身固件':'本机副本')+' '+tag
  }
@@ -52,9 +52,9 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
   const body=document.createElement('span'),name=document.createElement('strong'),detail=document.createElement('small')
   radio.type='radio';radio.name='firmware';radio.value=item.id
   radio.checked=item.id===selected
-  name.textContent=item.name
-  name.title=item.name
-  detail.textContent=item.id==='builtin'?t(item.installed?'机身固件':'本机原厂'):
+  name.textContent=item.version==='unknown'?'FP2 · '+t('版本未知'):item.name
+  name.title=name.textContent
+  detail.textContent=item.id==='builtin'?t(item.installed||item.version==='unknown'?'机身固件':'本机原厂'):
     (item.version?'FP2 '+item.version+' · ':'')+
     (item.custom?t('自定义')+' · '+item.changed.map(t).join(' / '):t('原厂副本'))+' · '+item.id.slice(0,8)
   body.append(name,detail)

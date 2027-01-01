@@ -599,7 +599,7 @@ function tick(now){
 }
 let cine=false,deliveredCine=false
 const media=createMedia({drawIcon,toast,lcd,screenMat,dirty:()=>dirty=true,updateRecordLights,
- writeCard:file=>power(true,null,file),
+ writeCard:(file,native)=>native?post('sd',file):power(true,null,file),
  reload:async()=>{await power(true);if(state==='starting'||state==='running')transmit('p')},
  view:()=>{if(pose!=='lcd')changeView('rear')},ready:()=>state==='running'&&!transition})
 function restartBlock(){
