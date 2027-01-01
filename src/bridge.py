@@ -769,7 +769,7 @@ class Session:
             return dict(entries=studio_sd.directory(path,folder),exports=exports,writable=writable,
                         native=self.native_sd,minSize=studio_sd.MIN_SIZE,maxSize=studio_sd.MAX_SIZE)
 
-    def load_sd(self, stream, size):
+    def load_sd(self, stream, size, *, config=False):
         import studio_sd
         with self.lock:
             previous=self.worker
@@ -777,11 +777,20 @@ class Session:
             native=self.native_sd
             if self.firmware!='builtin' or (not native and self.system_disk):
                 raise CardError('请切回机身固件后再写入虚拟卡。')
+            if config and not native:
+                raise CardError('请切回内置虚拟机身后再写入 SET.TXT。')
         # Stage before taking the capture lock. The user can reinsert the
         # card during a long transfer, so check the contact again at commit.
         with tempfile.TemporaryDirectory() as folder:
             source=Path(folder)/'update.bin'
-            digest=studio_sd.receive(stream,source,size)
+            if config:
+                if not 1<=size<=studio_sd.CONFIG_LIMIT:
+                    raise ValueError('SET.TXT 应为 1 至 64 字节。')
+                data=stream.read(size)
+                if len(data)!=size:
+                    raise ValueError('文件传输中断，请重新拖入。')
+            else:
+                digest=studio_sd.receive(stream,source,size)
             with self.capture_lock, self.lock:
                 self._refresh()
                 if (self.worker is not previous or self._sd_path()!=path or self.sd_changing or
@@ -790,7 +799,10 @@ class Session:
                 if native:
                     # Eject was acknowledged by the virtual SD controller. On
                     # insertion QEMU reopens sd.img, a link to this card path.
-                    studio_sd.write_update(path,source,digest)
+                    if config:
+                        studio_sd.write_config(path,data)
+                    else:
+                        studio_sd.write_update(path,source,digest)
                     return self.state()
                 if self.card.proc or self.off or not self.live or self.playing:
                     raise CardError('请结束录像并返回取景画面后再写卡。')
@@ -1350,17 +1362,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400,{'error':'电池状态无效。'})
             contacts = (bits[:1]==b'1',bits[1:]==b'1')
             return self.reply(200,self.server.session.control('battery',contacts))
-        if self.path == '/api/sd':
-            from sd_package import MIN_SIZE,MAX_SIZE
+        if self.path in ('/api/sd','/api/sd/SET.TXT'):
+            import studio_sd
+            config=self.path=='/api/sd/SET.TXT'
+            low,high=(1,studio_sd.CONFIG_LIMIT) if config else (studio_sd.MIN_SIZE,studio_sd.MAX_SIZE)
             lengths=self.headers.get_all('Content-Length',[])
             if (self.headers.get_content_type()!='application/octet-stream' or
                     'Transfer-Encoding' in self.headers or len(lengths)!=1 or
                     not re.fullmatch(r'[0-9]{1,10}',lengths[0]) or
-                    not MIN_SIZE<=int(lengths[0])<=MAX_SIZE):
+                    not low<=int(lengths[0])<=high):
                 self.close_connection=True
-                return self.reply(413,{'error':'请选择完整的 FP2 升级包。'})
+                return self.reply(413,{'error':'SET.TXT 应为 1 至 64 字节。' if config else '请选择完整的 FP2 升级包。'})
             try:
-                result=self.server.session.load_sd(self.rfile,int(lengths[0]))
+                result=self.server.session.load_sd(self.rfile,int(lengths[0]),config=config)
             except (ValueError,CardError) as exc:
                 self.close_connection=True
                 return self.reply(409,{'error':str(exc)})

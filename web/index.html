@@ -79,11 +79,11 @@
  <div class="title"><span id="storageTitle"><i data-ico="sd"></i>SD 卡</span><button aria-label="关闭" data-ico="close" autofocus></button></div>
  <div id="sdPath"><button id="sdUp" aria-label="上一级" data-ico="prev"></button><span>根目录</span></div>
  <div id="sdEntries"></div>
- <input type="file" id="sdFile" accept=".bin,.fp2sim" hidden>
- <button id="sdDrop" disabled><i data-ico="upload"></i><span>拖入固件或点此选择</span><small></small></button>
+ <input type="file" id="sdFile" accept=".bin,.fp2sim,.sim,.txt" hidden>
+ <button id="sdDrop" disabled><i data-ico="upload"></i><span>拖入文件或点此选择</span><small></small></button>
  <div id="sdConfirmation" hidden>
   <strong></strong><small></small>
-  <div class="firmwareActions"><button id="cancelSD">取消</button><button id="writeSD">写卡并重启</button></div>
+  <div class="firmwareActions"><button id="cancelSD">取消</button><button id="writeSD">写入虚拟卡</button></div>
  </div>
  <small id="sdMessage" role="status" hidden></small>
  </dialog>
@@ -118,6 +118,7 @@
  <p>关机后仍可试按机身按键。转到机底，点按或滑动 LOCK 开盖。点白色卡扣弹起电池并断电，再点电池取出。电源拨杆在 ON 时自动开机。</p>
  <p>点机身左侧的 USB-C 口插线，点插头拔线。用 10G 口连接后，在机背选择「储存装置 (SD卡)」即可浏览 SD 卡。关闭目录后可点右上角 SD 重新打开。</p>
  <p>按一下 SD 卡弹出，再点取下。点击左侧的电池或 SD 卡拿近查看，拖动旋转，右键拖动平移，滚轮缩放。按 Esc 返回。将左侧物件拖到对应仓口，自动对齐后松手装入。</p>
+ <p>取卡后点右上角 SD，拖入完整升级包或 SET.TXT，每次一个。装回卡后在 SYSTEM 确认升级。已安装 mimiMod 时，按 MENU → AEL 打开扩展设置。</p>
  <p id="locale">简体中文　从初始菜单使用后拨轮，向左一次、向下两次、确认两次，再向上、向右、确认。</p>
  <small>使用模拟画面，曝光与色彩不代表真机。设置自动保存到本机。电源键待机，再次开机回到原画面。</small>
  </dialog>

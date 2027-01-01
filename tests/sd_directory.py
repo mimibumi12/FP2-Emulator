@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'src'),str(ROOT/'hardware/native')]
 import studio_sd as sd
@@ -13,6 +14,90 @@ from media import make_image, seed_update
 from bridge import Session, CardError
 
 class Card(unittest.TestCase):
+    def test_config_syntax_matches_camera(self):
+        for first in (b'ratio',b'color',b'quality',b'live'):
+            for newline in (b'\n',b'\r\n'):
+                data=b'mimiMod=on'+newline+b'first='+first
+                self.assertTrue(sd.valid_config(data))
+                self.assertTrue(sd.valid_config(data+newline))
+        self.assertTrue(sd.valid_config(b'FP2PHOTO1 0 1000 X 0 0 0\n'))
+        for bad in (b'',b'X'*65,b'mimiMod=off\nfirst=live',b'mimiMod=on\nfirst=bad',
+                    b'mimiMod=on\nfirst=ratio\n\n',b'mimiMod=on\nfirst=live\0',
+                    b'mimiMod=on\nfirst=live\nnext=anything'):
+            self.assertFalse(sd.valid_config(bad))
+
+    def test_config_create_replace_readback_and_preserve(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            card=make_image(tmp,filename='sd.img',end=0x8000000)
+            first=b'mimiMod=on\r\nfirst=quality\r\n'
+            sd.write_config(card,first)
+            with sd.volume(card,'r+b') as v:
+                self.assertEqual(sd._config_bytes(v.opendir('DCIM/LAB')),first)
+                for folder,name in [(v,'sample.BIN'),(v.opendir('DCIM'),'photo.JPG'),(v.opendir('DCIM/LAB'),'other.txt')]:
+                    f=folder.create(name);f.write(b'keep');f.close()
+            second=b'mimiMod=on\nfirst=live'
+            original=card.stat().st_ino
+            with patch.object(sd,'_config_bytes',side_effect=[first,None]),self.assertRaises(OSError):
+                sd.write_config(card,second)
+            self.assertEqual(card.stat().st_ino,original)
+            sd.write_config(card,second)
+            with sd.volume(card) as v:
+                self.assertEqual(sd._config_bytes(v.opendir('DCIM/LAB')),second)
+                for folder,name in [(v,'sample.BIN'),(v.opendir('DCIM'),'photo.JPG'),(v.opendir('DCIM/LAB'),'other.txt')]:
+                    f=folder.open(name)
+                    self.assertEqual(bytes(f.read()),b'keep')
+                    f.close()
+
+    def test_config_conflicts_never_replace_card(self):
+        for path in ('DCIM','DCIM/LAB','DCIM/LAB/SET.TXT','DCIM/LAB/SET.TXT/'):
+            with self.subTest(path=path),tempfile.TemporaryDirectory() as tmp:
+                card=make_image(tmp,filename='sd.img',end=0x8000000)
+                with sd.volume(card,'r+b') as v:
+                    folder=v
+                    *parts,name=path.split('/')
+                    for part in parts:folder=folder.mkdir(part)
+                    if name:
+                        f=folder.create(name);f.write(b'foreign');f.close()
+                before=card.stat()
+                with self.assertRaises(ValueError):
+                    sd.write_config(card,b'mimiMod=on\nfirst=color\n')
+                self.assertEqual(card.stat().st_ino,before.st_ino)
+                self.assertEqual(card.stat().st_mtime_ns,before.st_mtime_ns)
+
+    def test_config_detached_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            card=make_image(base,filename='NativeSD.img',end=0x8000000)
+            session=Session(base/'profile',native_sd=True,system_disk=base/'System')
+            self.addCleanup(session.close)
+            data=b'mimiMod=on\nfirst=color\n'
+            with self.assertRaises(CardError):
+                session.load_sd(io.BytesIO(data),len(data),config=True)
+            session.sd_contact(False)
+            old=card.stat().st_ino
+            with self.assertRaises(ValueError):
+                session.load_sd(io.BytesIO(data),len(data)+1,config=True)
+            with self.assertRaises(ValueError):
+                session.load_sd(io.BytesIO(b'bad'),3,config=True)
+            self.assertEqual(card.stat().st_ino,old)
+            session.load_sd(io.BytesIO(data),len(data),config=True)
+            with sd.volume(card) as v:
+                self.assertEqual(sd._config_bytes(v.opendir('DCIM/LAB')),data)
+            self.assertIsNone(session.worker)
+
+    def test_firmware_does_not_replace_unrelated_bin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            card=make_image(tmp,filename='sd.img',end=0x8000000)
+            with sd.volume(card,'r+b') as v:
+                f=v.create(sd.BASE.filename)
+                f.write(b'not an update')
+                f.close()
+            original=card.stat().st_ino
+            stock=ROOT/'.local/原厂资料'/sd.BASE.filename
+            with self.assertRaises(ValueError):
+                sd.write_update(card,stock,sd.BASE.digest)
+            self.assertEqual(card.stat().st_ino,original)
+
     def test_ejected_card_with_camera_powered_off(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp)

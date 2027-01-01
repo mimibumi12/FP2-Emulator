@@ -242,12 +242,14 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
  }
  const drop=$('#sdDrop'),confirm=$('#sdConfirmation'),message=$('#sdMessage'),sdFile=$('#sdFile')
  const entries=$('#sdEntries'),up=$('#sdUp')
- let location=[],rootInfo=null,candidate=null,browseId=0
- function sdMessage(text=''){
+ let location=[],rootInfo=null,candidate=null,browseId=0,sdSelection=0
+ function sdMessage(text='',success=false){
   message.hidden=!text
+  message.classList.toggle('success',success)
   message.textContent=t(text)
  }
  function clearCandidate(){
+  ++sdSelection
   candidate=null
   confirm.hidden=true
   drop.hidden=reader
@@ -278,9 +280,9 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
     detail.append(icon('next'))
    }else{
     const size=item.size
-    if(size!=null)detail.textContent=size>=1048576?(size/1048576).toFixed(1)+' MiB':Math.ceil(size/1024)+' KiB'
+    if(size!=null)detail.textContent=size>=1048576?(size/1048576).toFixed(1)+' MiB':size<1024?size+' B':Math.ceil(size/1024)+' KiB'
     if(item.version)detail.textContent=item.version+' · '+detail.textContent
-    row.append(icon(item.video?'start':item.version?'chip':'picture'),name)
+    row.append(icon(item.video?'start':item.version?'chip':/\.txt$/i.test(item.name)?'textfile':'picture'),name)
     if(preview)row.onclick=()=>playback(files,item)
    }
    row.append(detail)
@@ -298,7 +300,7 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
    if(!path.length){
     rootInfo=info
     drop.disabled=reader||!info.writable
-    drop.querySelector('small').textContent=t('FP2 完整升级包 · .BIN / .fp2sim')
+    drop.querySelector('small').textContent='.BIN · .fp2sim · .sim'+(info.native?' · SET.TXT':'')
     if(!reader&&!info.writable)sdMessage(!ready()?'关机后只能浏览。开机并返回取景画面后可写卡。':
      info.native?'请返回取景画面后再写卡。':'请切回机身固件后再写卡。')
     if(!reader&&info.exports.length)info.entries.push({folder:true,name:t('本机导出'),exports:info.exports})
@@ -309,18 +311,47 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
   }
  }
  up.onclick=()=>browse(location.slice(0,-1))
- function stage(files){
+ async function stage(files){
   if(reader||library.inert||!rootInfo?.writable)return
   clearCandidate()
-  const input=files[0]
-  if(files.length!==1||!(/\.(bin|fp2sim)$/i).test(input.name)||input.size<rootInfo.minSize||input.size>rootInfo.maxSize)
-   return sdMessage('请一次拖入一个受支持的完整 FP2 升级包。')
-  candidate=input
+  const ticket=sdSelection,input=files[0]
+  if(files.length!==1)return sdMessage('请一次选择一个完整升级包或 SET.TXT。')
+  const config=input.name.toUpperCase()==='SET.TXT'
+  let detail
+  try{
+   if(config){
+    if(!rootInfo.native)return sdMessage('请切回内置虚拟机身后再写入 SET.TXT。')
+    if(!input.size||input.size>64)return sdMessage('SET.TXT 应为 1 至 64 字节。')
+    const raw=String.fromCharCode(...new Uint8Array(await input.arrayBuffer()))
+    if(ticket!==sdSelection)return
+    if(!/^(?:mimiMod=on\r?\nfirst=(?:ratio|color|quality|live)|FP2PHOTO1 0 1000 X 0 0 0)(?:\r?\n)?$/.test(raw))
+     return sdMessage('SET.TXT 内容无效，请检查 mimiMod 开关和首选项。')
+    detail=t('写入 DCIM/LAB/SET.TXT，替换已有的 mimiMod 配置。插回卡后，在支持 mimiMod 的机身上按 MENU → AEL。')
+   }else{
+    if(!/\.(bin|fp2sim|sim)$/i.test(input.name)||input.size<rootInfo.minSize||input.size>rootInfo.maxSize)
+     return sdMessage('请一次选择一个完整升级包或 SET.TXT。')
+    // Preview only. The server independently checks the full directory
+    // and every component and derives the destination from the actual bytes.
+    const header=new DataView(await input.slice(0,26).arrayBuffer())
+    if(ticket!==sdSelection)return
+    if(String.fromCharCode(...new Uint8Array(header.buffer,0,12))!=='SIGMA FP II ')
+     return sdMessage('无法识别 FP2 升级包头。')
+    const word=header.getUint32(20,true),major=word>>>28,minor=(word>>>20)&255,extra=(word>>>16)&15
+    if(major>9||minor>99)return sdMessage('FP2 版本号无法对应三位升级文件名。')
+    const release=String(minor).padStart(2,'0')
+    const version=major+'.'+release+(extra?'.'+extra:'')+'.'+(word&65535).toString(16).toUpperCase().padStart(4,'0')
+    detail=version+' → FP2_V'+major+release+'.BIN\n'+t('校验后写入卡根目录，替换同名升级文件。请在机身菜单确认升级。')+
+     (rootInfo.native?'':t('临时卡写入后会重启模拟器。'))
+   }
+  }catch{
+   if(ticket===sdSelection)sdMessage('无法读取文件，请重新选择。')
+   return
+  }
+  candidate={file:input,config}
   drop.hidden=true
   confirm.hidden=false
   confirm.querySelector('strong').textContent=input.name
-  confirm.querySelector('small').textContent=t('按包内版本写入卡根目录，替换同名升级文件。请在机身菜单确认升级。')+
-    (rootInfo.native?'':t('临时卡写入后会重启模拟器。'))
+  confirm.querySelector('small').textContent=detail
  }
  drop.onclick=()=>sdFile.click()
  sdFile.onchange=()=>{stage(sdFile.files);sdFile.value=''}
@@ -342,10 +373,17 @@ export function createMedia({drawIcon,toast,reload,writeCard,lcd,screenMat,dirty
  $('#writeSD').onclick=async()=>{
   if(reader||!candidate||library.inert)return
   library.inert=true
-  sdMessage('正在校验固件并写入虚拟卡…')
+  const {file,config}=candidate
+  sdMessage('正在校验文件并写入虚拟卡…')
   try{
    const native=rootInfo.native
-   await writeCard(candidate,native)
+   await writeCard(file,native,config)
+   if(config){
+    clearCandidate()
+    if(library.open)await browse(['DCIM','LAB'])
+    if(library.open&&rootInfo?.native)sdMessage('配置已写入。插回卡后按 MENU → AEL',true)
+    return
+   }
    library.close()
    toast(native?'已写入虚拟 SD 卡，请插回相机':'已写入虚拟 SD 卡，正在重启模拟器',3000)
   }catch(e){sdMessage(e.message)}

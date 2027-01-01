@@ -223,11 +223,11 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
                 completionHandler(nil)
                 return
             }
-            let firmware = result as? Bool == true
+            let sdCard = result as? Bool == true
             let panel=NSOpenPanel()
-            panel.title=firmware ? self.localized("选择虚拟 SD 卡升级包","Choose an update for the virtual SD card") : self.localized("选择图片","Choose an image")
-            panel.allowedContentTypes=firmware
-                ? ["bin","fp2sim"].compactMap { UTType(filenameExtension:$0) }
+            panel.title=sdCard ? self.localized("选择升级包或 SET.TXT","Choose an update or SET.TXT") : self.localized("选择图片","Choose an image")
+            panel.allowedContentTypes=sdCard
+                ? ["bin","fp2sim","sim","txt"].compactMap { UTType(filenameExtension:$0) }
                 : [.png,.jpeg,.heic,.heif]
             panel.canChooseDirectories=false
             panel.canChooseFiles=true

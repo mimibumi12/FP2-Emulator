@@ -20,6 +20,7 @@ const icons={
  picture:'M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
  chip:'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
  folder:'M3 6V4h7l2 3h9v13H3z',
+ textfile:'M5 3h9l5 5v13H5z M14 3v5h5 M8 12h8 M8 16h6',
  upload:'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
  camera:'M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
  scan:'M3 9V3h6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6 M7 7h3v3H7z M14 7h3v3h-3z M7 14h3v3H7z M14 14h1v2h2v1',
@@ -599,7 +600,7 @@ function tick(now){
 }
 let cine=false,deliveredCine=false
 const media=createMedia({drawIcon,toast,lcd,screenMat,dirty:()=>dirty=true,updateRecordLights,
- writeCard:(file,native)=>native?post('sd',file):power(true,null,file),
+ writeCard:(file,native,config)=>config?post('sd/SET.TXT',file):native?post('sd',file):power(true,null,file),
  reload:async()=>{await power(true);if(state==='starting'||state==='running')transmit('p')},
  view:()=>{if(pose!=='lcd')changeView('rear')},ready:()=>state==='running'&&!transition})
 function restartBlock(){
@@ -803,14 +804,15 @@ function placeHint(e){
 }
 let queue=Promise.resolve(),sending=false,pending=''
 async function post(path,body=''){
- const response=await fetch('/api/'+path,{method:'POST',body,headers:{'Content-Type':path==='sd'?'application/octet-stream':path==='usb'?'application/json':'text/plain'},
-  signal:AbortSignal.timeout(path==='sd'?60000:path==='key'||path==='touch'?1800:20000)})
+ const card=path==='sd'||path==='sd/SET.TXT'
+ const response=await fetch('/api/'+path,{method:'POST',body,headers:{'Content-Type':card?'application/octet-stream':path==='usb'?'application/json':'text/plain'},
+  signal:AbortSignal.timeout(card?60000:path==='key'||path==='touch'?1800:20000)})
  if(!response.ok&&path==='usb'){
   const data=await response.json().catch(()=>null)
   throw Error(data?.error||'USB 连接未同步，请重试')
  }
  if(response.status===429)throw new Error('按键过快，请稍后再试')
- if(!response.ok&&(path==='firmware'||path==='sd'||path==='sd-contact')){
+ if(!response.ok&&(path==='firmware'||card||path==='sd-contact')){
   const data=await response.json().catch(()=>null)
   throw new Error(data?.error||'无法切换固件，请检查固件状态')
  }
