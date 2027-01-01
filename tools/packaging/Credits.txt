@@ -7,3 +7,5 @@ QEMU 10.2.0 (GPLv2) — modified for simulated FP2 peripherals and RX sidecar. M
 GLib 2.84.3 and GNU gettext libintl (LGPL), PCRE2 — dynamic libraries in ../../Frameworks. See LGPL-2.1.txt and PCRE2.txt.
 FFmpeg 9.0.2 (LGPL 2.1 or later) — independent executable built with VideoToolbox. Source and configuration included. Extract the archive and run sh build-ffmpeg.sh in a writable copy.
 Bundled FATtools mkfat.py accepts both uppercase and lowercase UTF-8 names in the embedded runtime.
+Unicorn Engine 2.1.4 — Python bindings and ARM emulation for the optional lens. Source archive unicorn-2.1.4.tar.gz includes build scripts, credits and QEMU licenses. The Python loader uses only the library in this app's Frameworks directory.
+LUMIX and S-R1840 belong to their respective holders. No lens firmware is distributed.

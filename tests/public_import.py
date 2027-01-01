@@ -53,9 +53,9 @@ def boot_menu():
                 if sent and digest == '07575be14c':
                     print('Original FP2 menu', digest, flush=True)
                     return
-                # Studio's 256 GiB card saturates the remaining-shot
-                # counter at 9999. Pin both full scanouts.
-                chart=(('414d712cd6','9897f25544') if state.get('nativeStill')
+                # Wait for the 1.6.0 meter to settle at ISO 500 on the
+                # 256 GiB card before testing the original menu.
+                chart=(('643cdd0045',) if state.get('nativeStill')
                        else ('861fc6e418','8dc23a6917'))
                 if not sent and digest in chart:
                     with call('key', b'm') as result:

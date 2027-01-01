@@ -142,6 +142,7 @@ export function createFirmware({desktop,toast,blocked,switchTo}){
   if(busy!=='import')return
   if(result.item)return load(result.item.id)
   controls()
+  if(result.lens==='S-R1840')return message('镜头固件已保存。退出并重新打开应用即可挂载 S-R1840。')
   if(result.cancelled)hint()
   else message(result.error||'无法导入该固件。',true)
  })

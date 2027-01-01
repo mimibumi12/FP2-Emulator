@@ -6,6 +6,7 @@ root=Path(__file__).resolve().parents[2]
 source=root/'.local/checks/fieldpack/qemu-10.2.0-fp2.tar.xz'
 native=root/'hardware/native'
 files=['hw/core/fp2-board.c','hw/core/phase.inc','hw/core/beep.inc','hw/core/af_trace.inc','hw/core/display.inc','hw/core/sensor.inc','hw/core/m20v-timer.inc','hw/core/usb.inc','hw/core/mailbox.inc','hw/core/lens.inc',
+       'hw/core/dce.inc','hw/core/r2y.inc','hw/core/rsz.inc',
        'hw/core/rtc.inc','hw/core/peripherals.inc','hw/core/wire.inc',
        'hw/rx/wire.inc','hw/rx/rx-ports.inc','hw/rx/rx-clock.inc','hw/rx/rx-flash.inc',
        'target/rx/disas.c','target/rx/translate.c','util/qemu-timer.c']

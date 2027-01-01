@@ -14,6 +14,8 @@ Requires a Mac with Apple silicon running macOS 15 or later. The app is locally 
 2. Download the full FP2 1.01 firmware file, `FP2_V101.BIN`, from [SIGMA](https://www.sigma-global.com/en/support/firmware/fp2/). Firmware is not included.
 3. Open the app, click **EN** in the upper right, then click **Choose firmware** and select the BIN file. Once the camera starts, press **MENU** on the back.
 
+**Optional lens**  After startup, choose **Firmware → Import firmware** and select `S-R1840V020.zip` from [Panasonic](https://av.jpn.support.panasonic.com/support/global/cs/dsc/download/ff/dl/r1840.html) or the enclosed `4016V020.plf`. Quit and reopen the app to attach the LUMIX S 18–40 mm to the default camera. The camera also works without a lens.
+
 Use **EN / 中文** to switch the simulator interface. Set the camera menu language separately under **SYSTEM**.
 
 ## Controls

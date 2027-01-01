@@ -56,6 +56,22 @@ for name in ('model.glb','bp91.png','bp91-back.png','power.png','controls.wav'):
  cp(root/'assets'/name,T/'assets'/name)
 for f in (root/'web').rglob('*'):
  if f.is_file() and not f.name.startswith('.'):cp(f,T/f.relative_to(root))
+if public:
+ import hashlib
+ source=stage/'unicorn-2.1.4.tar.gz'
+ assert hashlib.sha256(source.read_bytes()).hexdigest()=='00567a70e323f749b419cd86bee4f9115beab7ebba32194581c090cbb7c59cff'
+ cp(source,L/source.name)
+ cp(site/'unicorn-2.1.4.dist-info/METADATA',L/'Unicorn.txt')
+ cp(root/'lens/S-R1840.glb',T/'lens/S-R1840.glb')
+ for mod in ('lens_device.py','sr1840.py','sr1840_runtime.py'):
+  cp(nat/mod,N/mod)
+ for f in (site/'unicorn').rglob('*.py'):
+  cp(f,T/f.relative_to(site))
+ cp(site/'unicorn/lib/libunicorn.2.dylib',F/'libunicorn.2.dylib')
+ # Only load the signed library inside this app, even if the user has a different installation.
+ binding=T/'unicorn/unicorn_py3/unicorn.py'
+ change(binding,binding,[("    lib = __attempt_load(lib_name) or __attempt_load('libunicorn.so')",
+                          "    lib = _load_lib(Path(__file__).resolve().parents[4] / 'Frameworks', lib_name)")])
 if studio:
  flags=[('STUDIO_140 = False','STUDIO_140 = True')]
  if not public:
@@ -68,7 +84,7 @@ elif merged:
  html=T/'web/index.html'
  text=html.read_text().replace('拍摄位置跟随相机的 SYSTEM → 记录存储。SD 卡和内部存储独立保存，机内删除和格式化会在重启后保留，电脑上的原件不变。','STILL 请使用全幅 JPEG 和 SD 卡。本机预览保留导出的照片副本。')
  text=text.replace('内置存储需重启载入。机内仅显示视频封面，播放录像请用本机预览。','录像由本机保存，请用本机预览播放。')
- text=text.replace('支持的原厂完整包为 <span id="supportedBins">FP2_V101.BIN</span>。同版测试副本可选 segments 目录、主程序 01_main.bin 或图标目录 resources/3004。','合并版从 <span id="supportedBins">FP2_V101.BIN</span> 启动。请在相机 SYSTEM → 固件更新 → 相机中升级。')
+ text=text.replace('支持的原厂完整包为 <span id="supportedBins">FP2_V101.BIN</span>。镜头可导入 S-R1840V020.zip 或 4016V020.plf。同版测试副本可选 segments 目录、主程序 01_main.bin 或图标目录 resources/3004。','合并版从 <span id="supportedBins">FP2_V101.BIN</span> 启动。请在相机 SYSTEM → 固件更新 → 相机中升级。')
  html.write_text(text)
 else:
  cp(root/'src/launcher.py',T/'launcher.py')

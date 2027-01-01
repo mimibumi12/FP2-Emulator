@@ -1,10 +1,12 @@
-"""Run the local launcher on a disposable 1.01 disk. No .plf on the SD card."""
+"""Run the local or packaged launcher on a disposable 1.01 disk. No .plf on the SD card."""
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+import zipfile
 import tempfile
 import time
 from urllib.request import Request, urlopen
@@ -14,13 +16,46 @@ NATIVE = ROOT/'hardware/native'
 SOURCE = ROOT/'.local/原厂资料'
 
 
-def test(home):
+def import_lens(home, command, env):
+    target=home/'Library/Application Support/FP2 Studio/1002/Lens/4016V020.plf'
+    source=SOURCE/'S-R1840V020.zip'
+    with zipfile.ZipFile(source) as z:
+        data=z.read('4016V020.plf')
+    proc=subprocess.Popen(command,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+    try:
+        assert proc.stdout.readline().startswith(b'FP2_PORT=')
+        def send(path):
+            proc.stdin.write(json.dumps({'import':str(path)}).encode()+b'\n')
+            proc.stdin.flush()
+            result=proc.stdout.readline()
+            assert result.startswith(b'FP2_IMPORT='),result
+            return json.loads(result.split(b'=',1)[1])
+        bad=home/'bad.zip'
+        bad.write_bytes(b'bad')
+        assert 'error' in send(bad) and not target.exists()
+        assert send(source)=={'lens':'S-R1840'} and target.read_bytes()==data
+        copy=home/'4016V020.plf'
+        copy.write_bytes(data[:-1]+bytes([data[-1]^1]))
+        assert 'error' in send(copy) and target.read_bytes()==data
+        copy.write_bytes(data)
+        assert send(copy)=={'lens':'S-R1840'} and target.read_bytes()==data
+        print('PASS ZIP, PLF, invalid files and preservation of the verified import',flush=True)
+    finally:
+        proc.stdin.close()
+        assert proc.wait(timeout=30)==0
+
+
+def test(home,app=None):
     original = home/'Library/Application Support/FP2 Studio/1002/Original'
     original.mkdir(parents=True)
     shutil.copyfile(SOURCE/'FP2_V101.BIN', original/'FP2_V101.BIN')
     env = dict(os.environ, HOME=str(home), TMPDIR=str(home), FP2_UPDATE_LAB='0')
-    proc = subprocess.Popen([NATIVE/'.venv/bin/python', '-Bu', ROOT/'src/launcher.py',
-                             '--local-studio'], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    command=[NATIVE/'.venv/bin/python','-Bu',ROOT/'src/launcher.py','--local-studio']
+    if app:
+        contents=app.resolve()/'Contents'
+        command=[contents/'MacOS/studio-python','-Bu',contents/'Resources/Runtime/launcher.py']
+        import_lens(home,command,env)
+    proc = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         line = proc.stdout.readline()
         assert line.startswith(b'FP2_PORT='), line
@@ -72,4 +107,4 @@ def test(home):
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory(prefix='fp2-lens-') as home:
-        test(Path(home))
+        test(Path(home),Path(sys.argv[2]) if sys.argv[1:2]==['--app'] else None)

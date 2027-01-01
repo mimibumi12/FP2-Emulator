@@ -24,7 +24,8 @@ def check(home, runtime, executable):
     # shot counter at 9999, both on native and disposable SD backings.
     camera_chart=('7572bfafb8','4b8c059eb4')
     if 'STUDIO_140 = True' in (runtime/'launcher.py').read_text():
-        camera_chart=chart=('414d712cd6','9897f25544')
+        # Both 1.6.0 boards settle at ISO 500 on the reference chart.
+        camera_chart=chart=('643cdd0045',)
     profile=home/'Library/Application Support/FP2 Studio/1002'
     source=home/'自定义测试版'/'segments'
     source.mkdir(parents=True)

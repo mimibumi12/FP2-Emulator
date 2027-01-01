@@ -14,6 +14,8 @@
 2. 从[适马官网](https://www.sigma-global.com/en/support/firmware/fp2/)下载 FP2 1.01 完整固件 `FP2_V101.BIN`。安装包不含固件。
 3. 打开应用，点右上角「选择固件」并导入 BIN。启动后，按机背 **MENU** 打开相机菜单。
 
+**选配镜头**　机身启动后，点「固件」→「导入固件」，选择从[松下官网](https://av.jpn.support.panasonic.com/support/global/cs/dsc/download/ff/dl/r1840.html)下载的 `S-R1840V020.zip` 或其中的 `4016V020.plf`。退出并重新打开应用，默认机身会自动挂载 [LUMIX S 18–40 mm](lens/README.md)。未导入时可单独使用机身。
+
 点右上角 **EN / 中文** 切换模拟器语言。相机菜单语言在机内 **SYSTEM** 中单独设置。
 
 ## 常用操作

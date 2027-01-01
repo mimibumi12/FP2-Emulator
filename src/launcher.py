@@ -3,6 +3,8 @@ import os
 import signal
 import sys
 import threading
+import tempfile
+import zlib
 import json
 from pathlib import Path
 from bridge import build_server
@@ -10,6 +12,21 @@ from bridge import build_server
 # Only dedicated lab packages ship an experimental SD update.
 NATIVE_EDITION = False
 STUDIO_140 = False
+
+def install_lens(source, target):
+    from sr1840 import _verified_plf
+    try:
+        if source.is_symlink() or not source.is_file() or source.stat().st_size > 2*1024*1024:
+            raise ValueError
+        data = _verified_plf(source)
+    except (OSError, ValueError, RuntimeError, EOFError, zlib.error) as exc:
+        raise ValueError('镜头固件校验失败，请选择原厂 S-R1840V020.zip 或 4016V020.plf。') from exc
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete_on_close=False) as tmp:
+        tmp.write(data)
+        tmp.close()
+        os.replace(tmp.name, target)
+
 
 def main():
     # The isolated macOS Python runtime leaves SIGPIPE at its default.
@@ -27,14 +44,17 @@ def main():
         profile = profile/('UpdateLab3290' if fixture else 'UpdateLab')
     server = build_server(profile,chart=True)
     local = sys.argv[1:] == ['--local-studio'] and not lab and not STUDIO_140
-    if local:
-        server.session.lens_package = Path(__file__).resolve().parents[1]/'.local/原厂资料/S-R1840V020.zip'
+    lens_file = profile/'Lens'/'4016V020.plf'
+    if STUDIO_140 or local:
+        server.session.lens_package = lens_file
+        if local and not lens_file.exists():
+            server.session.lens_package = Path(__file__).resolve().parents[1]/'.local/原厂资料/S-R1840V020.zip'
         if server.session.lens_package.is_file():
             from sr1840 import zoom_at_index
             try:
                 server.session.lens_rest=(0,zoom_at_index(0,server.session.lens_package))
                 server.session.lens='S-R1840'
-            except (OSError,ValueError,RuntimeError):
+            except (OSError,ValueError,RuntimeError,ImportError):
                 server.session.lens_package=None
                 server.session.warning='无法读取松下 18–40 固件。'
     if STUDIO_140 or local:
@@ -71,6 +91,11 @@ def main():
                     if setup:
                         server.session.setup_firmware(path)
                         result = {'ready': True}
+                    elif (STUDIO_140 or local) and path.suffix.lower() in ('.zip', '.plf') and not path.is_dir():
+                        install_lens(path, lens_file)
+                        with server.session.lock:
+                            server.session.lens_package = lens_file
+                        result = {'lens': 'S-R1840'}
                     else:
                         result = {'item': server.session.import_firmware(path)}
                 except ValueError as exc:

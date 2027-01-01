@@ -638,7 +638,17 @@ async function live(browser){
   const original=join(home,'Library/Application Support/FP2 Studio/1002/Original')
   mkdirSync(original,{recursive:true})
   copyFileSync(join(root,'.local/原厂资料/FP2_V101.BIN'),join(original,'FP2_V101.BIN'))
-  const child=spawn(join(root,'hardware/native/.venv/bin/python'),['-Bu','src/launcher.py','--local-studio'],
+  const contents=process.argv[3]&&require('node:path').resolve(process.argv[3],'Contents')
+  if(contents){
+   const folder=join(original,'../Lens')
+   mkdirSync(folder)
+   const plf=require('node:child_process').execFileSync('/usr/bin/unzip',
+    ['-p',join(root,'.local/原厂资料/S-R1840V020.zip'),'4016V020.plf'])
+   require('node:fs').writeFileSync(join(folder,'4016V020.plf'),plf,{mode:0o600})
+  }
+  const executable=contents?join(contents,'MacOS/studio-python'):join(root,'hardware/native/.venv/bin/python')
+  const args=contents?['-Bu',join(contents,'Resources/Runtime/launcher.py')]:['-Bu','src/launcher.py','--local-studio']
+  const child=spawn(executable,args,
    {cwd:root,env:{...process.env,HOME:home,TMPDIR:home,FP2_UPDATE_LAB:'0'},stdio:['pipe','pipe','inherit']})
   const exit=once(child,'exit')
   try{

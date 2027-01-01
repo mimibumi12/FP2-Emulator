@@ -72,6 +72,17 @@ async function test(){
    assert.equal(await page.locator('#switchMode,#studioModes').count(),0)
    assert(await page.isHidden('#switchFirmware'))
    assert(await page.isEnabled('#importFirmware'))
+   if(app&&!local&&existsSync(join(runtime,'lens/S-R1840.glb'))){
+    await page.click('#importFirmware')
+    assert.equal(await page.evaluate(()=>picks.at(-1)),'firmware')
+    proc.stdin.write(JSON.stringify({import:resolve(__dirname,'../.local/原厂资料/S-R1840V020.zip')})+'\n')
+    const line=(await lines.next()).value
+    assert(line.startsWith('FP2_IMPORT='))
+    const result=JSON.parse(line.slice(11))
+    assert.equal(result.lens,'S-R1840')
+    await page.evaluate(detail=>dispatchEvent(new CustomEvent('firmware-import',{detail})),result)
+    assert.match(await page.textContent('#firmwareNotice'),/S-R1840/)
+   }
    if(process.argv[4])await page.locator('#firmwarePanel').screenshot({path:process.argv[4]})
   }
   assert.deepEqual(readdirSync(original),['FP2_V101.BIN'])

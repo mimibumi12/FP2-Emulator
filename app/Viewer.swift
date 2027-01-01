@@ -166,12 +166,14 @@ final class CameraApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         let panel=NSOpenPanel()
         panel.title=setup ? localized("选择 FP2 1.01 原厂固件","Choose original FP2 1.01 firmware") : localized("导入 FP2 固件","Import FP2 firmware")
         panel.message=setup ? localized("请选择完整的 FP2_V101.BIN。校验后保存在本机，下次打开自动加载。","Choose the complete FP2_V101.BIN file. After verification, it will be stored locally and loaded at startup.")
-                            : localized("选择受支持的 FP2 升级包、同版主程序 BIN、segments 文件夹或 resources/3004 图标文件夹。","Choose an FP2 update, a matching main BIN, a segments folder or a resources/3004 icon folder.")
+                            : localized("选择镜头固件 S-R1840V020.zip、4016V020.plf，或 FP2 固件文件及副本目录。","Choose S-R1840V020.zip or 4016V020.plf for the lens, or an FP2 firmware file or copy folder.")
         panel.prompt=setup ? localized("导入并启动","Import and start") : localized("导入","Import")
         panel.canChooseDirectories = !setup
         panel.canChooseFiles=true
         panel.allowsMultipleSelection=false
-        if let bin=UTType(filenameExtension:"bin") { panel.allowedContentTypes=setup ? [bin] : [bin,.folder] }
+        if let bin=UTType(filenameExtension:"bin") {
+            panel.allowedContentTypes=setup ? [bin] : [bin,.folder,.zip,UTType(filenameExtension:"plf") ?? .data]
+        }
         panel.beginSheetModal(for:window) { [weak self] result in
             guard let self else { return }
             guard result == .OK, let path=panel.url?.path else {
